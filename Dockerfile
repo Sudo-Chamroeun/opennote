@@ -21,6 +21,8 @@ COPY --from=builder /app/dist ./dist
 COPY --from=builder /app/server.ts ./server.ts
 COPY --from=builder /app/server ./server
 COPY --from=builder /app/src/types.ts ./src/types.ts
+COPY --from=builder /app/src/utils/diagram.ts ./src/utils/diagram.ts
+COPY --from=builder /app/src/utils/icons.ts ./src/utils/icons.ts
 
 RUN mkdir -p /app/data
 VOLUME ["/app/data"]
