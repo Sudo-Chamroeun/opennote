@@ -8,6 +8,7 @@ import {
   filterNotes,
   getFolderBreadcrumbs,
   getFolderMcpStats,
+  getSyncUserLabel,
   isDescendantFolder,
   mergeVersionedItems,
 } from './vault';
@@ -117,5 +118,53 @@ test('collectFolderTreeNoteIds and getFolderMcpStats compute subtree inclusion s
   assert.equal(authStats.total, 1);
   assert.equal(authStats.shared, 1);
   assert.equal(authStats.state, 'all');
+});
+
+test('getSyncUserLabel uses username for standard accounts and first word of Gmail for Google sign-ins', () => {
+  assert.equal(
+    getSyncUserLabel({
+      id: 'u1',
+      email: 'calz@example.com',
+      name: 'calz',
+      vaultSalt: 'salt',
+      authProvider: 'password',
+    }),
+    'calz',
+  );
+
+  assert.equal(
+    getSyncUserLabel({
+      id: 'u2',
+      email: 'alex.rivera@gmail.com',
+      name: 'Alex Rivera',
+      vaultSalt: 'salt',
+      authProvider: 'google',
+    }),
+    'alex',
+  );
+
+  assert.equal(
+    getSyncUserLabel({
+      id: 'u3',
+      email: 'calz@gmail.com',
+      name: 'Calz Account',
+      vaultSalt: 'salt',
+      authProvider: 'google',
+    }),
+    'calz',
+  );
+
+  assert.equal(
+    getSyncUserLabel({
+      id: 'u4',
+      email: 'senchomroaen.soknara@gmail.com',
+      name: '',
+      vaultSalt: 'salt',
+      authProvider: 'password',
+    }),
+    'senchomroaen',
+  );
+
+  assert.equal(getSyncUserLabel(null), 'Note Synced');
 });
 

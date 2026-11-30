@@ -505,7 +505,11 @@ export class VaultStore {
 
   authenticateMcpToken(tokenHash: string): StoredMcpToken | null {
     const row = this.db
-      .prepare('SELECT * FROM mcp_tokens WHERE token_hash = ? LIMIT 1')
+      .prepare(
+        `SELECT t.* FROM mcp_tokens t
+         INNER JOIN users u ON u.id = t.user_id
+         WHERE t.token_hash = ? LIMIT 1`,
+      )
       .get(tokenHash) as Record<string, unknown> | undefined;
     if (!row) return null;
     const now = Date.now();

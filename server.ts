@@ -40,6 +40,23 @@ async function startServer() {
   const app = express();
   const store = new VaultStore(process.env.DATA_DIR);
 
+  const requireActiveUser: express.RequestHandler = (
+    req: AuthenticatedRequest,
+    res,
+    next,
+  ) => {
+    requireAuth(req, res, () => {
+      const user = req.userId ? store.findUserById(req.userId) : undefined;
+      if (!user) {
+        res.status(401).json({
+          error: 'Account session is no longer valid. Please log in again.',
+        });
+        return;
+      }
+      next();
+    });
+  };
+
   app.use(express.json({ limit: '12mb' }));
 
   app.use((req, res, next) => {
@@ -167,18 +184,13 @@ async function startServer() {
   });
 
   // Set account password (used after Google OAuth sign-up so user can also log in with Email + Password)
-  app.post('/api/auth/set-password', requireAuth, async (req: AuthenticatedRequest, res) => {
+  app.post('/api/auth/set-password', requireActiveUser, async (req: AuthenticatedRequest, res) => {
     const password = typeof req.body?.password === 'string' ? req.body.password : '';
     if (password.length < 6) {
       res.status(400).json({ error: 'Password must be at least 6 characters long' });
       return;
     }
-    const user = req.userId ? store.findUserById(req.userId) : undefined;
-    if (!user) {
-      res.status(404).json({ error: 'User not found' });
-      return;
-    }
-    store.updateUserPassword(user.id, await hashPassword(password));
+    store.updateUserPassword(req.userId!, await hashPassword(password));
     res.json({ ok: true, hasPassword: true });
   });
 
@@ -317,12 +329,8 @@ async function startServer() {
     });
   });
 
-  app.get('/api/auth/me', requireAuth, (req: AuthenticatedRequest, res) => {
-    const user = req.userId ? store.findUserById(req.userId) : undefined;
-    if (!user) {
-      res.status(404).json({ error: 'User not found' });
-      return;
-    }
+  app.get('/api/auth/me', requireActiveUser, (req: AuthenticatedRequest, res) => {
+    const user = store.findUserById(req.userId!)!;
     store.touchUserActive(user.id);
     res.json({
       user: {
@@ -354,7 +362,7 @@ async function startServer() {
   });
 
   // Encrypted multi-device parallel sync
-  app.post('/api/sync', requireAuth, (req: AuthenticatedRequest, res) => {
+  app.post('/api/sync', requireActiveUser, (req: AuthenticatedRequest, res) => {
     const userId = req.userId!;
     const notes = Array.isArray(req.body?.notes) ? (req.body.notes as EncryptedEnvelope[]) : [];
     const folders = Array.isArray(req.body?.folders)
@@ -371,7 +379,7 @@ async function startServer() {
   });
 
   // MCP Token management & Bridge sync
-  app.get('/api/mcp-tokens', requireAuth, (req: AuthenticatedRequest, res) => {
+  app.get('/api/mcp-tokens', requireActiveUser, (req: AuthenticatedRequest, res) => {
     const tokens = store.listMcpTokens(req.userId!).map((t) => ({
       id: t.id,
       label: t.label,
@@ -382,7 +390,7 @@ async function startServer() {
     res.json({ tokens });
   });
 
-  app.post('/api/mcp-tokens', requireAuth, (req: AuthenticatedRequest, res) => {
+  app.post('/api/mcp-tokens', requireActiveUser, (req: AuthenticatedRequest, res) => {
     const label = typeof req.body?.label === 'string' ? req.body.label : 'Agent Workspace';
     const rawToken = `mcp_${crypto.randomBytes(24).toString('hex')}`;
     const prefix = rawToken.slice(0, 12);
@@ -398,7 +406,7 @@ async function startServer() {
     });
   });
 
-  app.patch('/api/mcp-tokens/:id', requireAuth, (req: AuthenticatedRequest, res) => {
+  app.patch('/api/mcp-tokens/:id', requireActiveUser, (req: AuthenticatedRequest, res) => {
     const tokenId = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
     const label = typeof req.body?.label === 'string' ? req.body.label.trim() : '';
     if (!label) {
@@ -421,7 +429,7 @@ async function startServer() {
     });
   });
 
-  app.delete('/api/mcp-tokens/:id', requireAuth, (req: AuthenticatedRequest, res) => {
+  app.delete('/api/mcp-tokens/:id', requireActiveUser, (req: AuthenticatedRequest, res) => {
     const tokenId = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
     const removed = store.deleteMcpToken(req.userId!, tokenId);
     if (!removed) {
@@ -431,18 +439,18 @@ async function startServer() {
     res.json({ ok: true });
   });
 
-  app.post('/api/mcp-bridge/sync', requireAuth, (req: AuthenticatedRequest, res) => {
+  app.post('/api/mcp-bridge/sync', requireActiveUser, (req: AuthenticatedRequest, res) => {
     const notes = Array.isArray(req.body?.notes) ? (req.body.notes as McpNoteSnapshot[]) : [];
     store.setMcpNotes(req.userId!, notes);
     res.json({ ok: true, count: notes.length });
   });
 
   // HTTPS Note & Folder Sharing (owner management)
-  app.get('/api/shares', requireAuth, (req: AuthenticatedRequest, res) => {
+  app.get('/api/shares', requireActiveUser, (req: AuthenticatedRequest, res) => {
     res.json({ shares: store.listUserShares(req.userId!) });
   });
 
-  app.post('/api/shares', requireAuth, (req: AuthenticatedRequest, res) => {
+  app.post('/api/shares', requireActiveUser, (req: AuthenticatedRequest, res) => {
     const targetType = req.body?.targetType === 'folder' ? 'folder' : req.body?.targetType === 'note' ? 'note' : null;
     const targetId = typeof req.body?.targetId === 'string' ? req.body.targetId.trim() : '';
     const permission: SharePermission = req.body?.permission === 'readwrite' ? 'readwrite' : 'read';
@@ -467,7 +475,7 @@ async function startServer() {
     res.status(201).json({ share });
   });
 
-  app.patch('/api/shares/:id', requireAuth, (req: AuthenticatedRequest, res) => {
+  app.patch('/api/shares/:id', requireActiveUser, (req: AuthenticatedRequest, res) => {
     const shareId = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
     const permission: SharePermission | undefined =
       req.body?.permission === 'readwrite'
@@ -488,7 +496,7 @@ async function startServer() {
     res.json({ share: updated });
   });
 
-  app.delete('/api/shares/:id', requireAuth, (req: AuthenticatedRequest, res) => {
+  app.delete('/api/shares/:id', requireActiveUser, (req: AuthenticatedRequest, res) => {
     const shareId = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
     const removed = store.deleteUserShare(req.userId!, shareId);
     if (!removed) {
@@ -498,7 +506,7 @@ async function startServer() {
     res.json({ ok: true });
   });
 
-  app.post('/api/shares/sync', requireAuth, (req: AuthenticatedRequest, res) => {
+  app.post('/api/shares/sync', requireActiveUser, (req: AuthenticatedRequest, res) => {
     const snapshots = Array.isArray(req.body?.snapshots) ? req.body.snapshots : [];
     const result = store.syncOwnerShares(req.userId!, snapshots);
     res.json(result);
@@ -580,6 +588,12 @@ async function startServer() {
       }
     });
   }
+
+  app.use((err: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
+    console.error('Unhandled API error:', err);
+    if (res.headersSent) return;
+    res.status(500).json({ error: 'Unexpected server error' });
+  });
 
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`opennote server listening on http://0.0.0.0:${PORT}`);

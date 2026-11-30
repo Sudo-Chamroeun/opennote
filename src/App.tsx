@@ -111,6 +111,7 @@ import {
   collectShareSnapshot,
   getAllNoteTags,
   getFolderBreadcrumbs,
+  getSyncUserLabel,
   isDescendantFolder,
   mergeVersionedItems,
 } from './utils/vault';
@@ -398,7 +399,7 @@ export default function App() {
           const meRes = await fetch('/api/auth/me', {
             headers: { Authorization: `Bearer ${stored.session.token}` },
           });
-          if (meRes.status === 401) {
+          if (meRes.status === 401 || meRes.status === 404) {
             clearStoredActiveSession();
             if (!cancelled) {
               setVaultCtx(null);
@@ -595,6 +596,15 @@ export default function App() {
             folders: encryptedFolders,
           }),
         });
+
+        if (res.status === 401) {
+          clearStoredActiveSession();
+          setInitialAuthError(
+            'Your server session is no longer valid. Please log in again to sync.',
+          );
+          setVaultCtx(null);
+          return;
+        }
 
         if (!res.ok) {
           setSyncStatus('offline');
@@ -1825,16 +1835,27 @@ export default function App() {
               onClick={() => syncWithServer()}
               disabled={vaultCtx.mode === 'offline'}
               aria-label="Sync vault"
+              title={
+                vaultCtx.mode === 'offline'
+                  ? 'Offline Vault (stored in this browser)'
+                  : syncStatus === 'saving'
+                    ? 'Saving encrypted changes...'
+                    : syncStatus === 'syncing'
+                      ? 'Syncing encrypted vault...'
+                      : syncStatus === 'offline'
+                        ? 'Offline Queued — click to retry sync'
+                        : `Synced (${getSyncUserLabel(vaultCtx.session?.user)}) — click to sync now`
+              }
               className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0"
             >
               {syncStatus === 'offline' || vaultCtx.mode === 'offline' ? (
-                <CloudOff className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
+                <CloudOff className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
               ) : syncStatus === 'syncing' ? (
-                <RefreshCw className="w-3.5 h-3.5 animate-spin text-indigo-600 dark:text-indigo-400" />
+                <RefreshCw className="w-3.5 h-3.5 animate-spin text-indigo-600 dark:text-indigo-400 shrink-0" />
               ) : (
-                <Cloud className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                <Cloud className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
               )}
-              <span className="hidden sm:inline">
+              <span className="hidden sm:inline max-w-[140px] truncate">
                 {vaultCtx.mode === 'offline'
                   ? 'Offline Vault'
                   : syncStatus === 'saving'
@@ -1843,7 +1864,7 @@ export default function App() {
                       ? 'Syncing...'
                       : syncStatus === 'offline'
                         ? 'Offline Queued'
-                        : 'Note Synced'}
+                        : getSyncUserLabel(vaultCtx.session?.user)}
               </span>
             </button>
 

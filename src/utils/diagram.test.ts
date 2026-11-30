@@ -14,7 +14,9 @@ import {
   mapGlobalOffsetToSegment,
   removeConceptBlockFromMarkdown,
   resolveEdgeGeometry,
+  snapDiagramPoint,
   splitMarkdownIntoEditorSegments,
+  squareEdgeWaypoints,
   upsertConceptBlockInMarkdown,
   type EditorTextSegment,
 } from './diagram';
@@ -233,4 +235,65 @@ test('resolveEdgeGeometry supports orthogonal left-side loops, curved paths, and
   assert.deepEqual(freeGeom.p2, { x: 225, y: 180 });
   assert.equal(freeGeom.svgPath, 'M 25 40 L 225 180');
 });
+
+test('snapDiagramPoint, corner/puzzle anchors, and squareEdgeWaypoints align arrows straight at 90° corners', () => {
+  const hex = createDefaultNode('hexagon', 40, 40, 1); // 152x86
+  const puzzle = createDefaultNode('puzzle', 260, 200, 2); // 152x92
+  const box = createDefaultNode('square', 40, 200, 3); // 140x74
+
+  // Square box supports exact corner anchors (offset 0 and 1)
+  const cornerHit = findNearestNodeAnchor([box], { x: 42, y: 201 }, 24);
+  assert.ok(cornerHit);
+  assert.equal(cornerHit.offset, 0);
+  assert.deepEqual(cornerHit.point, { x: 40, y: 200 });
+
+  // Hexagon middle right peak lies at x = x + w, y = y + h/2; top-left vertex at (x + inset, y)
+  const hexMidRight = getSideAnchorPoint(hex, 'right', 0.5);
+  assert.deepEqual(hexMidRight, { x: 40 + 152, y: 40 + 43 });
+
+  // Puzzle outward right tab extends past x + w; inward bottom socket indents above y + h
+  const puzzleRightMid = getSideAnchorPoint(puzzle, 'right', 0.5);
+  assert.ok(puzzleRightMid.x > puzzle.x + puzzle.width);
+  const puzzleBottomMid = getSideAnchorPoint(puzzle, 'bottom', 0.5);
+  assert.ok(puzzleBottomMid.y < puzzle.y + puzzle.height);
+
+  // Off-grid endpoints still snap a dragged corner waypoint into an exact 90° bend
+  const p1 = { x: 336.4, y: 281.5 };
+  const p2 = { x: 180.2, y: 237.3 };
+  const snappedCorner = snapDiagramPoint({ x: 331, y: 242 }, [p1, p2], 12, 10);
+  assert.deepEqual(snappedCorner.point, { x: 336.4, y: 237.3 });
+  assert.equal(snappedCorner.guides.length, 2);
+
+  // findNearestNodeAnchor honors alignRefs so landing on a shape aligns straight across from a waypoint
+  const alignedBoxHit = findNearestNodeAnchor(
+    [box],
+    { x: 178, y: 242 },
+    24,
+    undefined,
+    [{ x: 336.4, y: 237.3 }],
+    10,
+  );
+  assert.ok(alignedBoxHit);
+  assert.equal(alignedBoxHit.side, 'right');
+  assert.ok(Math.abs(alignedBoxHit.point.y - 237.3) < 0.05);
+
+  // squareEdgeWaypoints turns an off-axis corner waypoint into an exact 90° corner
+  const nodeMap = new Map<string, DiagramNode>([
+    [hex.id, hex],
+    [puzzle.id, puzzle],
+  ]);
+  const slantedEdge = createEdge(puzzle.id, hex.id, '', {
+    fromAnchor: 'bottom',
+    fromOffset: 0.5,
+    toAnchor: 'right',
+    toOffset: 0.5,
+    waypoints: [{ x: 330, y: 88 }],
+  });
+  const preGeom = resolveEdgeGeometry(slantedEdge, nodeMap)!;
+  const squared = squareEdgeWaypoints(slantedEdge, nodeMap);
+  assert.equal(squared.length, 1);
+  assert.equal(squared[0].x, preGeom.p1.x);
+  assert.equal(squared[0].y, preGeom.p2.y);
+});
+
 

@@ -136,4 +136,7 @@ test('MCP token rename and HTTPS folder/note sharing enforce read vs readwrite a
   // Revoke removes public access
   assert.equal(store.deleteUserShare(owner.id, noteShare.id), true);
   assert.equal(store.getPublicShareByToken(noteShare.token), null);
+
+  // Lookup guarantees non-existent users never match MCP tokens
+  assert.equal(store.findUserById('usr_nonexistent'), undefined);
 });

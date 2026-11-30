@@ -314,12 +314,28 @@ function clamp(val: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, val));
 }
 
+function solveCubicUnitProgress(s: number): number {
+  const target = clamp(s, 0, 1);
+  let lo = 0;
+  let hi = 1;
+  for (let i = 0; i < 14; i++) {
+    const mid = (lo + hi) * 0.5;
+    const x = 3 * mid * mid - 2 * mid * mid * mid;
+    if (x < target) {
+      lo = mid;
+    } else {
+      hi = mid;
+    }
+  }
+  return (lo + hi) * 0.5;
+}
+
 export function getSideAnchorPoint(
   node: DiagramNode,
   side: Exclude<EdgeAnchorSide, 'auto'>,
   offset = 0.5,
 ): Point {
-  const t = clamp(offset, 0.04, 0.96);
+  const t = clamp(offset, 0, 1);
   const cx = node.x + node.width / 2;
   const cy = node.y + node.height / 2;
   const hw = node.width / 2;
@@ -328,19 +344,18 @@ export function getSideAnchorPoint(
   if (node.kind === 'circle') {
     if (side === 'top' || side === 'bottom') {
       const x = node.x + node.width * t;
-      const nx = clamp((x - cx) / Math.max(1, hw), -0.98, 0.98);
+      const nx = clamp((x - cx) / Math.max(1, hw), -1, 1);
       const dy = hh * Math.sqrt(Math.max(0, 1 - nx * nx));
       return { x, y: side === 'top' ? cy - dy : cy + dy };
     }
     const y = node.y + node.height * t;
-    const ny = clamp((y - cy) / Math.max(1, hh), -0.98, 0.98);
+    const ny = clamp((y - cy) / Math.max(1, hh), -1, 1);
     const dx = hw * Math.sqrt(Math.max(0, 1 - ny * ny));
     return { x: side === 'left' ? cx - dx : cx + dx, y };
   }
 
   if (node.kind === 'diamond') {
-    // Anchor around diamond perimeter along requested side
-    const u = t - 0.5; // -0.46..0.46
+    const u = t - 0.5;
     const factor = 1 - Math.abs(u) * 2;
     switch (side) {
       case 'top':
@@ -352,6 +367,62 @@ export function getSideAnchorPoint(
       case 'right':
         return { x: cx + hw * factor, y: cy + u * node.height };
     }
+  }
+
+  if (node.kind === 'hexagon') {
+    const inset = Math.min(node.width * 0.2, 26);
+    if (side === 'top' || side === 'bottom') {
+      const lx = node.width * t;
+      let yOffset = 0;
+      if (lx < inset && inset > 0) {
+        yOffset = hh * (1 - lx / inset);
+      } else if (lx > node.width - inset && inset > 0) {
+        yOffset = hh * (1 - (node.width - lx) / inset);
+      }
+      return {
+        x: node.x + lx,
+        y: side === 'top' ? node.y + yOffset : node.y + node.height - yOffset,
+      };
+    }
+    const ly = node.height * t;
+    const dyFrac = hh > 0 ? Math.abs(ly - hh) / hh : 0;
+    const xOffset = inset * dyFrac;
+    return {
+      x: side === 'left' ? node.x + xOffset : node.x + node.width - xOffset,
+      y: node.y + ly,
+    };
+  }
+
+  if (node.kind === 'puzzle') {
+    const tab = Math.min(node.width, node.height) * 0.16;
+    if (side === 'top' || side === 'bottom') {
+      const lx = node.width * t;
+      const inBump = Math.abs(lx - hw) <= tab && tab > 0;
+      let deltaY = 0;
+      if (inBump) {
+        const s = (lx - (hw - tab)) / (2 * tab);
+        const u = solveCubicUnitProgress(s);
+        const k = side === 'top' ? -tab * 1.15 : -tab * 0.95;
+        deltaY = 3 * u * (1 - u) * k;
+      }
+      return {
+        x: node.x + lx,
+        y: (side === 'top' ? node.y : node.y + node.height) + deltaY,
+      };
+    }
+    const ly = node.height * t;
+    const inBump = Math.abs(ly - hh) <= tab && tab > 0;
+    let deltaX = 0;
+    if (inBump) {
+      const s = (ly - (hh - tab)) / (2 * tab);
+      const u = solveCubicUnitProgress(s);
+      const k = side === 'right' ? tab * 1.15 : tab * 0.95;
+      deltaX = 3 * u * (1 - u) * k;
+    }
+    return {
+      x: (side === 'left' ? node.x : node.x + node.width) + deltaX,
+      y: node.y + ly,
+    };
   }
 
   switch (side) {
@@ -374,12 +445,41 @@ export interface NodeAnchorHit {
   dist: number;
 }
 
+function snapOffsetMagnetic(rawOffset: number, allowMidSnap: boolean): number {
+  const clamped = clamp(rawOffset, 0, 1);
+  if (clamped <= 0.05) return 0;
+  if (clamped >= 0.95) return 1;
+  if (allowMidSnap && Math.abs(clamped - 0.5) <= 0.06) return 0.5;
+  return Number(clamped.toFixed(4));
+}
+
 export function findNearestNodeAnchor(
   nodes: DiagramNode[],
   point: Point,
   snapRadius = 24,
   excludeNodeId?: string,
+  alignRefs: Point[] = [],
+  alignThreshold = 10,
 ): NodeAnchorHit | null {
+  let alignedX: number | null = null;
+  let alignedY: number | null = null;
+  if (alignRefs.length > 0) {
+    let bestDx = alignThreshold + 0.001;
+    let bestDy = alignThreshold + 0.001;
+    for (const ref of alignRefs) {
+      const dx = Math.abs(point.x - ref.x);
+      if (dx < bestDx) {
+        bestDx = dx;
+        alignedX = ref.x;
+      }
+      const dy = Math.abs(point.y - ref.y);
+      if (dy < bestDy) {
+        bestDy = dy;
+        alignedY = ref.y;
+      }
+    }
+  }
+
   let best: NodeAnchorHit | null = null;
 
   for (const node of nodes) {
@@ -392,11 +492,23 @@ export function findNearestNodeAnchor(
 
     if (!insideOrNear) continue;
 
+    const targetX = alignedX ?? point.x;
+    const targetY = alignedY ?? point.y;
+
+    const topBottomOffset = snapOffsetMagnetic(
+      (targetX - node.x) / Math.max(1, node.width),
+      alignedX === null,
+    );
+    const leftRightOffset = snapOffsetMagnetic(
+      (targetY - node.y) / Math.max(1, node.height),
+      alignedY === null,
+    );
+
     const candidates: Array<{ side: Exclude<EdgeAnchorSide, 'auto'>; offset: number }> = [
-      { side: 'top', offset: clamp((point.x - node.x) / Math.max(1, node.width), 0.06, 0.94) },
-      { side: 'bottom', offset: clamp((point.x - node.x) / Math.max(1, node.width), 0.06, 0.94) },
-      { side: 'left', offset: clamp((point.y - node.y) / Math.max(1, node.height), 0.06, 0.94) },
-      { side: 'right', offset: clamp((point.y - node.y) / Math.max(1, node.height), 0.06, 0.94) },
+      { side: 'top', offset: topBottomOffset },
+      { side: 'bottom', offset: topBottomOffset },
+      { side: 'left', offset: leftRightOffset },
+      { side: 'right', offset: leftRightOffset },
     ];
 
     for (const c of candidates) {
@@ -406,7 +518,7 @@ export function findNearestNodeAnchor(
         best = {
           nodeId: node.id,
           side: c.side,
-          offset: Number(c.offset.toFixed(3)),
+          offset: c.offset,
           point: anchorPt,
           dist,
         };
@@ -415,6 +527,104 @@ export function findNearestNodeAnchor(
   }
 
   return best;
+}
+
+export interface AlignmentGuide {
+  axis: 'x' | 'y';
+  value: number;
+  from: number;
+  to: number;
+}
+
+export function snapDiagramPoint(
+  raw: Point,
+  refs: Point[],
+  gridStep = 12,
+  alignThreshold = 10,
+): { point: Point; guides: AlignmentGuide[] } {
+  const snapGrid = (v: number) =>
+    gridStep > 1 ? Math.round(v / gridStep) * gridStep : Math.round(v);
+
+  let bestX: { value: number; dist: number; refY: number } | null = null;
+  let bestY: { value: number; dist: number; refX: number } | null = null;
+
+  for (const ref of refs) {
+    const dx = Math.abs(raw.x - ref.x);
+    if (dx <= alignThreshold && (!bestX || dx < bestX.dist)) {
+      bestX = { value: Number(ref.x.toFixed(2)), dist: dx, refY: ref.y };
+    }
+    const dy = Math.abs(raw.y - ref.y);
+    if (dy <= alignThreshold && (!bestY || dy < bestY.dist)) {
+      bestY = { value: Number(ref.y.toFixed(2)), dist: dy, refX: ref.x };
+    }
+  }
+
+  const finalX = bestX ? bestX.value : snapGrid(raw.x);
+  const finalY = bestY ? bestY.value : snapGrid(raw.y);
+  const guides: AlignmentGuide[] = [];
+
+  if (bestX) {
+    guides.push({
+      axis: 'x',
+      value: finalX,
+      from: Math.min(finalY, bestX.refY),
+      to: Math.max(finalY, bestX.refY),
+    });
+  }
+  if (bestY) {
+    guides.push({
+      axis: 'y',
+      value: finalY,
+      from: Math.min(finalX, bestY.refX),
+      to: Math.max(finalX, bestY.refX),
+    });
+  }
+
+  return { point: { x: finalX, y: finalY }, guides };
+}
+
+export function squareEdgeWaypoints(
+  edge: DiagramEdge,
+  nodeMap: Map<string, DiagramNode>,
+): Point[] {
+  const wps = edge.waypoints ?? [];
+  if (wps.length === 0) return [];
+  const geom = resolveEdgeGeometry(edge, nodeMap);
+  if (!geom) return wps;
+
+  if (wps.length === 1) {
+    const w = wps[0];
+    const cornerA = { x: geom.p1.x, y: geom.p2.y };
+    const cornerB = { x: geom.p2.x, y: geom.p1.y };
+    const distA = Math.hypot(w.x - cornerA.x, w.y - cornerA.y);
+    const distB = Math.hypot(w.x - cornerB.x, w.y - cornerB.y);
+    return [distA <= distB ? cornerA : cornerB];
+  }
+
+  const squared: Point[] = [];
+  let prev = geom.p1;
+  for (let i = 0; i < wps.length; i++) {
+    const cur = { ...wps[i] };
+    const dxPrev = Math.abs(cur.x - prev.x);
+    const dyPrev = Math.abs(cur.y - prev.y);
+    if (dxPrev <= dyPrev) {
+      cur.x = prev.x;
+    } else {
+      cur.y = prev.y;
+    }
+    if (i === wps.length - 1) {
+      const dxNext = Math.abs(cur.x - geom.p2.x);
+      const dyNext = Math.abs(cur.y - geom.p2.y);
+      if (dxPrev <= dyPrev) {
+        cur.y = geom.p2.y;
+      } else if (dxNext <= dyNext) {
+        cur.x = geom.p2.x;
+      }
+    }
+    squared.push({ x: Number(cur.x.toFixed(2)), y: Number(cur.y.toFixed(2)) });
+    prev = squared[squared.length - 1];
+  }
+  return squared;
 }
 
 function inferDominantSide(from: Point, to: Point): Exclude<EdgeAnchorSide, 'auto'> {

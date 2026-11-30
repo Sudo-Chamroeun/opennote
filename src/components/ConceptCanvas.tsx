@@ -38,6 +38,9 @@ import {
   getShapePath,
   getShapeTextBounds,
   resolveEdgeGeometry,
+  snapDiagramPoint,
+  squareEdgeWaypoints,
+  type AlignmentGuide,
   type Point,
 } from '../utils/diagram';
 
@@ -216,6 +219,7 @@ export const ConceptCanvas: React.FC<ConceptCanvasProps> = ({
   const [editingEdgeDraft, setEditingEdgeDraft] = useState('');
   const [snapToGrid, setSnapToGrid] = useState(true);
   const [zoom, setZoom] = useState(1);
+  const [alignGuides, setAlignGuides] = useState<AlignmentGuide[]>([]);
 
   const [dragState, setDragState] = useState<
     | {
@@ -438,12 +442,45 @@ export const ConceptCanvas: React.FC<ConceptCanvasProps> = ({
       }
 
       const pt = clientToCanvasPointRef.current(e.clientX, e.clientY);
+      const liveNodeMap = new Map(currentDiagram.nodes.map((n) => [n.id, n]));
+      const gridStep = snapToGrid && !e.altKey ? 12 : 1;
 
       if (activeDrag.mode === 'draw-arrow') {
         const dist = Math.hypot(e.clientX - activeDrag.startClientX, e.clientY - activeDrag.startClientY);
+        const startHit = e.altKey ? null : findNearestNodeAnchor(currentDiagram.nodes, activeDrag.startPoint, 24);
+        const effStart = startHit ? startHit.point : activeDrag.startPoint;
+        const toHit = e.altKey
+          ? null
+          : findNearestNodeAnchor(currentDiagram.nodes, pt, 24, undefined, [effStart]);
+        let nextCurrent = pt;
+        let nextGuides: AlignmentGuide[] = [];
+        if (toHit) {
+          nextCurrent = toHit.point;
+          if (Math.abs(toHit.point.x - effStart.x) < 1) {
+            nextGuides.push({
+              axis: 'x',
+              value: toHit.point.x,
+              from: Math.min(effStart.y, toHit.point.y),
+              to: Math.max(effStart.y, toHit.point.y),
+            });
+          }
+          if (Math.abs(toHit.point.y - effStart.y) < 1) {
+            nextGuides.push({
+              axis: 'y',
+              value: toHit.point.y,
+              from: Math.min(effStart.x, toHit.point.x),
+              to: Math.max(effStart.x, toHit.point.x),
+            });
+          }
+        } else {
+          const snapped = snapDiagramPoint(pt, e.altKey ? [] : [effStart], gridStep);
+          nextCurrent = snapped.point;
+          nextGuides = snapped.guides;
+        }
+        setAlignGuides(nextGuides);
         setDragState((prev) =>
           prev && prev.mode === 'draw-arrow'
-            ? { ...prev, currentPoint: pt, active: prev.active || dist >= 6 }
+            ? { ...prev, currentPoint: nextCurrent, active: prev.active || dist >= 6 }
             : prev,
         );
         return;
@@ -451,7 +488,53 @@ export const ConceptCanvas: React.FC<ConceptCanvasProps> = ({
 
       if (activeDrag.mode === 'edge-end') {
         suppressNextCanvasClickRef.current = true;
-        const hit = e.altKey ? null : findNearestNodeAnchor(currentDiagram.nodes, pt, 24);
+        const targetEdge = currentDiagram.edges.find((ed) => ed.id === activeDrag.edgeId);
+        const edgeGeom = targetEdge ? resolveEdgeGeometry(targetEdge, liveNodeMap) : null;
+        const refs: Point[] = [];
+        if (targetEdge && edgeGeom) {
+          const wps = targetEdge.waypoints ?? [];
+          if (activeDrag.end === 'from') {
+            if (wps.length > 0) refs.push(wps[0]);
+            refs.push(edgeGeom.p2);
+          } else {
+            if (wps.length > 0) refs.push(wps[wps.length - 1]);
+            refs.push(edgeGeom.p1);
+          }
+        }
+        const hit = e.altKey
+          ? null
+          : findNearestNodeAnchor(currentDiagram.nodes, pt, 24, undefined, refs);
+        if (hit) {
+          const guides: AlignmentGuide[] = [];
+          for (const ref of refs) {
+            if (Math.abs(hit.point.x - ref.x) < 1) {
+              guides.push({
+                axis: 'x',
+                value: hit.point.x,
+                from: Math.min(hit.point.y, ref.y),
+                to: Math.max(hit.point.y, ref.y),
+              });
+              break;
+            }
+          }
+          for (const ref of refs) {
+            if (Math.abs(hit.point.y - ref.y) < 1) {
+              guides.push({
+                axis: 'y',
+                value: hit.point.y,
+                from: Math.min(hit.point.x, ref.x),
+                to: Math.max(hit.point.x, ref.x),
+              });
+              break;
+            }
+          }
+          setAlignGuides(guides);
+        }
+        const snappedFree = !hit ? snapDiagramPoint(pt, e.altKey ? [] : refs, gridStep) : null;
+        if (snappedFree) {
+          setAlignGuides(snappedFree.guides);
+        }
+
         let changed = false;
         const nextEdges = currentDiagram.edges.map((edge) => {
           if (edge.id !== activeDrag.edgeId) return edge;
@@ -474,8 +557,8 @@ export const ConceptCanvas: React.FC<ConceptCanvasProps> = ({
                 fromPoint: undefined,
               };
             }
-            const nx = snap(pt.x);
-            const ny = snap(pt.y);
+            const nx = snappedFree!.point.x;
+            const ny = snappedFree!.point.y;
             if (!edge.fromId && edge.fromPoint?.x === nx && edge.fromPoint?.y === ny) {
               return edge;
             }
@@ -506,8 +589,8 @@ export const ConceptCanvas: React.FC<ConceptCanvasProps> = ({
               toPoint: undefined,
             };
           }
-          const nx = snap(pt.x);
-          const ny = snap(pt.y);
+          const nx = snappedFree!.point.x;
+          const ny = snappedFree!.point.y;
           if (!edge.toId && edge.toPoint?.x === nx && edge.toPoint?.y === ny) {
             return edge;
           }
@@ -528,7 +611,24 @@ export const ConceptCanvas: React.FC<ConceptCanvasProps> = ({
 
       if (activeDrag.mode === 'edge-waypoint') {
         suppressNextCanvasClickRef.current = true;
-        const snappedPt = { x: snap(pt.x), y: snap(pt.y) };
+        const targetEdge = currentDiagram.edges.find((ed) => ed.id === activeDrag.edgeId);
+        const edgeGeom = targetEdge ? resolveEdgeGeometry(targetEdge, liveNodeMap) : null;
+        const refs: Point[] = [];
+        if (targetEdge && edgeGeom) {
+          const prevWps = targetEdge.waypoints ?? [];
+          const prevPt =
+            activeDrag.waypointIndex === 0
+              ? edgeGeom.p1
+              : prevWps[activeDrag.waypointIndex - 1] ?? edgeGeom.p1;
+          const nextPt =
+            activeDrag.waypointIndex >= prevWps.length - 1
+              ? edgeGeom.p2
+              : prevWps[activeDrag.waypointIndex + 1] ?? edgeGeom.p2;
+          refs.push(prevPt, nextPt);
+        }
+        const snapped = snapDiagramPoint(pt, e.altKey ? [] : refs, gridStep);
+        setAlignGuides(snapped.guides);
+        const snappedPt = snapped.point;
         let changed = false;
         const nextEdges = currentDiagram.edges.map((edge) => {
           if (edge.id !== activeDrag.edgeId) return edge;
@@ -555,6 +655,7 @@ export const ConceptCanvas: React.FC<ConceptCanvasProps> = ({
       const activeDrag = dragStateRef.current;
       const currentDiagram = diagramRef.current;
       const emitChange = onChangeRef.current;
+      const gridStep = snapToGrid && !e.altKey ? 12 : 1;
       if (
         activeDrag &&
         (activeDrag.mode === 'edge-end' ||
@@ -568,15 +669,25 @@ export const ConceptCanvas: React.FC<ConceptCanvasProps> = ({
         const dist = Math.hypot(e.clientX - activeDrag.startClientX, e.clientY - activeDrag.startClientY);
         if (activeDrag.active && dist >= 8) {
           suppressNextCanvasClickRef.current = true;
-          const fromHit = findNearestNodeAnchor(currentDiagram.nodes, activeDrag.startPoint, 24);
-          const toHit = findNearestNodeAnchor(currentDiagram.nodes, endPt, 24);
+          const fromHit = e.altKey
+            ? null
+            : findNearestNodeAnchor(currentDiagram.nodes, activeDrag.startPoint, 24);
+          const effStart = fromHit
+            ? fromHit.point
+            : { x: snap(activeDrag.startPoint.x), y: snap(activeDrag.startPoint.y) };
+          const toHit = e.altKey
+            ? null
+            : findNearestNodeAnchor(currentDiagram.nodes, endPt, 24, undefined, [effStart]);
+          const snappedEnd = !toHit
+            ? snapDiagramPoint(endPt, e.altKey ? [] : [effStart], gridStep).point
+            : undefined;
           const fresh = createEdge(fromHit?.nodeId, toHit?.nodeId, '', {
             ...(fromHit
               ? { fromAnchor: fromHit.side, fromOffset: fromHit.offset }
-              : { fromPoint: { x: snap(activeDrag.startPoint.x), y: snap(activeDrag.startPoint.y) } }),
+              : { fromPoint: effStart }),
             ...(toHit
               ? { toAnchor: toHit.side, toOffset: toHit.offset }
-              : { toPoint: { x: snap(endPt.x), y: snap(endPt.y) } }),
+              : { toPoint: snappedEnd }),
           });
           emitChange({ ...currentDiagram, edges: [...currentDiagram.edges, fresh] });
           setSelectedEdgeId(fresh.id);
@@ -586,6 +697,7 @@ export const ConceptCanvas: React.FC<ConceptCanvasProps> = ({
         }
       }
       frozenDragBoundsRef.current = null;
+      setAlignGuides([]);
       setDragState(null);
     };
 
@@ -1149,6 +1261,36 @@ export const ConceptCanvas: React.FC<ConceptCanvasProps> = ({
               </g>
             ))}
 
+        {/* Live 90-degree alignment guides while dragging arrows/corners */}
+        {!readOnly &&
+          alignGuides.map((g, idx) =>
+            g.axis === 'x' ? (
+              <line
+                key={`guide-x-${idx}`}
+                x1={g.value}
+                y1={g.from - 16}
+                x2={g.value}
+                y2={g.to + 16}
+                stroke="#0ea5e9"
+                strokeWidth={1.2}
+                strokeDasharray="4 3"
+                className="pointer-events-none"
+              />
+            ) : (
+              <line
+                key={`guide-y-${idx}`}
+                x1={g.from - 16}
+                y1={g.value}
+                x2={g.to + 16}
+                y2={g.value}
+                stroke="#0ea5e9"
+                strokeWidth={1.2}
+                strokeDasharray="4 3"
+                className="pointer-events-none"
+              />
+            ),
+          )}
+
         {/* Live arrow drawing preview when dragging in Connect Arrow mode */}
         {!readOnly && dragState?.mode === 'draw-arrow' && dragState.active && (
           <line
@@ -1671,6 +1813,19 @@ export const ConceptCanvas: React.FC<ConceptCanvasProps> = ({
                   >
                     Reset Bends
                   </button>
+                  {(selectedEdge.waypoints?.length ?? 0) > 0 && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        updateEdge(selectedEdge.id, {
+                          waypoints: squareEdgeWaypoints(selectedEdge, nodeMap),
+                        })
+                      }
+                      className="col-span-2 px-2 py-1 rounded border border-indigo-200 dark:border-indigo-800 bg-indigo-50/70 dark:bg-indigo-950/50 text-[11px] font-medium text-indigo-700 dark:text-indigo-200 hover:bg-indigo-100 dark:hover:bg-indigo-900/70"
+                    >
+                      Square 90° Corners
+                    </button>
+                  )}
                 </div>
               </div>
 

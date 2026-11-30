@@ -1,4 +1,4 @@
-import type { FolderColor, FolderItem, NoteItem } from '../types';
+import type { AuthSession, FolderColor, FolderItem, NoteItem } from '../types';
 import { extractConceptBlocksFromMarkdown } from './diagram';
 import { extractInlineTags } from './markdown';
 
@@ -270,5 +270,21 @@ export function getFolderMcpStats(node: FolderTreeNode): {
   const state: 'all' | 'some' | 'none' =
     all.length === 0 || shared === 0 ? 'none' : shared === all.length ? 'all' : 'some';
   return { noteIds, total: all.length, shared, state };
+}
+
+export function getSyncUserLabel(user?: AuthSession['user'] | null): string {
+  if (!user) return 'Note Synced';
+  const emailLocal = (user.email ?? '').split('@')[0]?.trim() ?? '';
+  const emailFirstWord = emailLocal.split(/[._+\-\s]+/).find(Boolean) || emailLocal;
+
+  if (user.authProvider === 'google') {
+    if (emailFirstWord) return emailFirstWord;
+    const nameFirstWord = (user.name ?? '').trim().split(/\s+/).find(Boolean);
+    return nameFirstWord || 'Note Synced';
+  }
+
+  const username = (user.name ?? '').trim();
+  if (username) return username;
+  return emailFirstWord || 'Note Synced';
 }
 
