@@ -9,14 +9,24 @@ import {
   Plug,
   RefreshCw,
   Search,
+  Shapes,
   Trash2,
   X,
 } from 'lucide-react';
-import type { AuthSession, FolderItem, McpTokenInfo, NoteItem } from '../types';
+import type {
+  AuthSession,
+  FolderItem,
+  McpAccessLevel,
+  McpTokenInfo,
+  McpTokenScopes,
+  NoteItem,
+} from '../types';
 import { getVaultIconMeta } from '../utils/icons';
 import {
   FOLDER_COLORS,
   buildFolderTree,
+  getEffectiveNoteAllowDiagrams,
+  getEffectiveNoteMcpPermission,
   getFolderMcpStats,
   type FolderTreeNode,
 } from '../utils/vault';
@@ -28,8 +38,16 @@ interface McpModalProps {
   session: AuthSession | null;
   folders: FolderItem[];
   notes: NoteItem[];
-  onToggleNoteMcp: (noteId: string) => void;
-  onBatchSetNotesMcp: (noteIds: string[], expose: boolean) => void;
+  onSetNotesMcpPermission: (
+    noteIds: string[],
+    permission: McpAccessLevel,
+    allowDiagrams?: boolean,
+  ) => void;
+  onSetFolderMcpPermission: (
+    folderId: string | null,
+    permission: McpAccessLevel,
+    allowDiagrams?: boolean,
+  ) => void;
   onSyncMcpBridge: () => Promise<number>;
 }
 
@@ -51,6 +69,12 @@ interface McpPreset {
   note: string;
   buildConfig: (origin: string, token: string) => string;
 }
+
+const DEFAULT_NEW_SCOPES: McpTokenScopes = {
+  read: true,
+  write: true,
+  diagrams: true,
+};
 
 const MCP_PRESETS: McpPreset[] = [
   {
@@ -227,18 +251,102 @@ const MCP_PRESETS: McpPreset[] = [
   },
 ];
 
+interface AccessSegmentedControlProps {
+  value: McpAccessLevel;
+  allowDiagrams: boolean;
+  targetLabel: string;
+  onChangeLevel: (level: McpAccessLevel) => void;
+  onToggleDiagrams: () => void;
+}
+
+const AccessSegmentedControl: React.FC<AccessSegmentedControlProps> = ({
+  value,
+  allowDiagrams,
+  targetLabel,
+  onChangeLevel,
+  onToggleDiagrams,
+}) => {
+  const levels: Array<{ id: McpAccessLevel; label: string }> = [
+    { id: 'none', label: 'Off' },
+    { id: 'read', label: 'Read' },
+    { id: 'readwrite', label: 'Read & Write' },
+  ];
+
+  const diagActive = value === 'readwrite' && allowDiagrams;
+
+  return (
+    <div className="inline-flex items-center gap-1.5 shrink-0">
+      <div
+        role="group"
+        aria-label={`MCP access level for ${targetLabel}`}
+        className="inline-flex rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-0.5 shrink-0"
+      >
+        {levels.map((lvl) => {
+          const active = value === lvl.id;
+          let activeClass =
+            'bg-slate-200 dark:bg-slate-700 text-slate-900 dark:text-white font-semibold';
+          if (lvl.id === 'read' && active) {
+            activeClass =
+              'bg-sky-600 text-white font-semibold';
+          } else if (lvl.id === 'readwrite' && active) {
+            activeClass =
+              'bg-emerald-600 text-white font-semibold';
+          }
+          return (
+            <button
+              key={lvl.id}
+              type="button"
+              aria-pressed={active}
+              aria-label={`Set ${targetLabel} MCP access to ${lvl.label}`}
+              onClick={() => onChangeLevel(lvl.id)}
+              className={`px-2 py-0.5 text-[11px] rounded transition-colors whitespace-nowrap shrink-0 ${
+                active
+                  ? activeClass
+                  : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+              }`}
+            >
+              {lvl.label}
+            </button>
+          );
+        })}
+      </div>
+
+      <button
+        type="button"
+        aria-pressed={diagActive}
+        aria-label={`Allow AI diagrams for ${targetLabel}`}
+        title={
+          diagActive
+            ? 'Agents can create & edit concept diagrams here'
+            : 'Click to allow agents to create/edit concept diagrams (enables Read & Write)'
+        }
+        onClick={onToggleDiagrams}
+        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 ${
+          diagActive
+            ? 'border-indigo-500 bg-indigo-600 text-white'
+            : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-500 dark:text-slate-400 hover:text-indigo-600 dark:hover:text-indigo-300 hover:border-indigo-300 dark:hover:border-indigo-700'
+        }`}
+      >
+        <Shapes className="w-3 h-3 shrink-0" />
+        <span>Diagrams</span>
+      </button>
+    </div>
+  );
+};
+
 export const McpModal: React.FC<McpModalProps> = ({
   isOpen,
   onClose,
   session,
   folders,
   notes,
-  onToggleNoteMcp,
-  onBatchSetNotesMcp,
+  onSetNotesMcpPermission,
+  onSetFolderMcpPermission,
   onSyncMcpBridge,
 }) => {
   const [tokens, setTokens] = useState<McpTokenInfo[]>([]);
   const [label, setLabel] = useState('Antigravity / OpenCode');
+  const [newScopes, setNewScopes] = useState<McpTokenScopes>(DEFAULT_NEW_SCOPES);
   const [selectedClient, setSelectedClient] = useState<McpClientId>('antigravity');
   const [newlyCreatedToken, setNewlyCreatedToken] = useState<string | null>(null);
   const [copied, setCopied] = useState<string | null>(null);
@@ -253,10 +361,15 @@ export const McpModal: React.FC<McpModalProps> = ({
   const origin =
     typeof window !== 'undefined' ? window.location.origin : 'https://notes.yourdomain.com';
   const activeNotes = useMemo(() => notes.filter((n) => !n.deleted), [notes]);
-  const sharedCount = activeNotes.filter((n) => n.exposeToMcp).length;
+  const activeFolders = useMemo(() => folders.filter((f) => !f.deleted), [folders]);
+  const sharedNotes = useMemo(
+    () => activeNotes.filter((n) => getEffectiveNoteMcpPermission(n) !== 'none'),
+    [activeNotes],
+  );
+  const sharedCount = sharedNotes.length;
   const folderTree = useMemo(
-    () => buildFolderTree(folders, activeNotes),
-    [folders, activeNotes],
+    () => buildFolderTree(activeFolders, activeNotes),
+    [activeFolders, activeNotes],
   );
 
   const onSyncMcpBridgeRef = useRef(onSyncMcpBridge);
@@ -273,11 +386,23 @@ export const McpModal: React.FC<McpModalProps> = ({
   }, [isOpen, session]);
 
   useEffect(() => {
-    if (!isOpen || !session || sharedCount === 0) return;
+    if (!isOpen || !session) return;
     void onSyncMcpBridgeRef.current();
-  }, [isOpen, session, sharedCount]);
+  }, [isOpen, session]);
 
   if (!isOpen) return null;
+
+  const updateNewScope = (key: keyof McpTokenScopes, checked: boolean) => {
+    setNewScopes((prev) => {
+      if (key === 'write' && !checked) {
+        return { ...prev, write: false, diagrams: false };
+      }
+      if (key === 'diagrams' && checked) {
+        return { ...prev, write: true, diagrams: true };
+      }
+      return { ...prev, [key]: checked };
+    });
+  };
 
   const createToken = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -288,13 +413,42 @@ export const McpModal: React.FC<McpModalProps> = ({
         'Content-Type': 'application/json',
         Authorization: `Bearer ${session.token}`,
       },
-      body: JSON.stringify({ label }),
+      body: JSON.stringify({ label, scopes: newScopes }),
     });
     if (res.ok) {
       const data = await res.json();
       setNewlyCreatedToken(data.token);
-      setTokens((prev) => [...prev, data.info]);
+      setTokens((prev) => [data.info, ...prev]);
       await onSyncMcpBridge();
+    }
+  };
+
+  const toggleTokenScope = async (token: McpTokenInfo, key: keyof McpTokenScopes) => {
+    if (!session) return;
+    const current = token.scopes ?? DEFAULT_NEW_SCOPES;
+    const nextVal = !current[key];
+    const nextScopes: McpTokenScopes =
+      key === 'write' && !nextVal
+        ? { ...current, write: false, diagrams: false }
+        : key === 'diagrams' && nextVal
+          ? { ...current, write: true, diagrams: true }
+          : { ...current, [key]: nextVal };
+
+    const res = await fetch(`/api/mcp-tokens/${token.id}`, {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${session.token}`,
+      },
+      body: JSON.stringify({ scopes: nextScopes }),
+    });
+    if (res.ok) {
+      const data = await res.json();
+      setTokens((prev) =>
+        prev.map((t) =>
+          t.id === token.id ? { ...t, scopes: data.info?.scopes ?? nextScopes } : t,
+        ),
+      );
     }
   };
 
@@ -337,7 +491,7 @@ export const McpModal: React.FC<McpModalProps> = ({
     setSyncingBridge(true);
     try {
       const count = await onSyncMcpBridge();
-      setTestResult(`Synced ${count} MCP-enabled note(s) to the opennote MCP bridge.`);
+      setTestResult(`Synced ${count} MCP-shared note(s) and folder permissions to the bridge.`);
     } finally {
       setSyncingBridge(false);
     }
@@ -366,7 +520,7 @@ export const McpModal: React.FC<McpModalProps> = ({
       const data = await res.json();
       if (data.result?.tools) {
         const names = (data.result.tools as Array<{ name: string }>).map((t) => t.name).join(', ');
-        setTestResult(`MCP endpoint ready · Tools: ${names}`);
+        setTestResult(`MCP endpoint ready · Permitted tools: ${names || 'none'}`);
       } else {
         setTestResult(data.error?.message || 'Unexpected MCP response');
       }
@@ -374,6 +528,16 @@ export const McpModal: React.FC<McpModalProps> = ({
       setTestResult(err instanceof Error ? err.message : 'MCP check failed');
     } finally {
       setTesting(false);
+    }
+  };
+
+  const applyAllPermission = (permission: McpAccessLevel) => {
+    for (const rootNode of folderTree.roots) {
+      onSetFolderMcpPermission(rootNode.folder.id, permission, false);
+    }
+    const rootNoteIds = folderTree.rootNotes.map((n) => n.id);
+    if (rootNoteIds.length > 0) {
+      onSetNotesMcpPermission(rootNoteIds, permission, false);
     }
   };
 
@@ -421,7 +585,7 @@ export const McpModal: React.FC<McpModalProps> = ({
     return (
       <div key={node.folder.id}>
         <div
-          className={`flex items-center justify-between gap-2 pr-3 py-2 bg-slate-50/80 dark:bg-slate-800/35 hover:bg-slate-100/80 dark:hover:bg-slate-800/60 ${folderIndentClass}`}
+          className={`flex flex-wrap items-center justify-between gap-2 pr-3 py-2 bg-slate-50/80 dark:bg-slate-800/35 hover:bg-slate-100/80 dark:hover:bg-slate-800/60 ${folderIndentClass}`}
         >
           <div className="flex items-center gap-1.5 min-w-0">
             <button
@@ -452,35 +616,44 @@ export const McpModal: React.FC<McpModalProps> = ({
               {node.folder.name}
             </button>
             <span className="text-[11px] text-slate-400 dark:text-slate-500 tabular-nums shrink-0">
-              {stats.total === 0 ? 'Empty' : `${stats.shared}/${stats.total} included`}
+              {stats.total === 0
+                ? 'Empty'
+                : `${stats.shared}/${stats.total} shared`}
             </span>
           </div>
-          <label className="inline-flex items-center gap-1.5 text-[11px] font-medium text-slate-600 dark:text-slate-300 cursor-pointer shrink-0">
-            <span>{stats.state === 'all' ? 'All Shared' : 'Entire Folder'}</span>
-            <input
-              type="checkbox"
-              disabled={stats.total === 0}
-              checked={stats.state === 'all' && stats.total > 0}
-              ref={(el) => {
-                if (el) el.indeterminate = stats.state === 'some';
-              }}
-              onChange={() =>
-                onBatchSetNotesMcp(stats.noteIds, stats.state !== 'all')
-              }
-              aria-label={`Share entire folder ${node.folder.name} with MCP`}
-              className="h-4 w-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500 disabled:opacity-40"
-            />
-          </label>
+
+          <AccessSegmentedControl
+            value={stats.folderPermission}
+            allowDiagrams={stats.folderAllowDiagrams}
+            targetLabel={`folder ${node.folder.name}`}
+            onChangeLevel={(lvl) =>
+              onSetFolderMcpPermission(
+                node.folder.id,
+                lvl,
+                lvl === 'readwrite' ? stats.folderAllowDiagrams : false,
+              )
+            }
+            onToggleDiagrams={() =>
+              onSetFolderMcpPermission(
+                node.folder.id,
+                'readwrite',
+                !stats.folderAllowDiagrams,
+              )
+            }
+          />
         </div>
 
         {!isCollapsed && (
           <div className="divide-y divide-slate-100 dark:divide-slate-800/70">
             {visibleNotes.map((n) => {
               const noteColorMeta = n.color ? FOLDER_COLORS[n.color] : null;
+              const perm = getEffectiveNoteMcpPermission(n);
+              const allowDiag = getEffectiveNoteAllowDiagrams(n);
+              const titleText = n.title || 'Untitled Note';
               return (
-                <label
+                <div
                   key={n.id}
-                  className={`flex items-center justify-between gap-3 pr-3 py-1.5 text-xs cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800/30 ${noteIndentClass}`}
+                  className={`flex flex-wrap items-center justify-between gap-2 pr-3 py-1.5 text-xs hover:bg-slate-50 dark:hover:bg-slate-800/30 ${noteIndentClass}`}
                 >
                   <span className="inline-flex items-center gap-2 min-w-0 text-slate-700 dark:text-slate-200">
                     <VaultIcon
@@ -490,7 +663,7 @@ export const McpModal: React.FC<McpModalProps> = ({
                         noteColorMeta ? noteColorMeta.iconClass : 'text-slate-400'
                       }`}
                     />
-                    <span className="truncate">{n.title || 'Untitled Note'}</span>
+                    <span className="truncate">{titleText}</span>
                     {noteColorMeta && (
                       <span
                         className="w-2 h-2 rounded-full shrink-0"
@@ -499,14 +672,23 @@ export const McpModal: React.FC<McpModalProps> = ({
                       />
                     )}
                   </span>
-                  <input
-                    type="checkbox"
-                    checked={Boolean(n.exposeToMcp)}
-                    onChange={() => onToggleNoteMcp(n.id)}
-                    aria-label={`Include note ${n.title || 'Untitled Note'} in MCP`}
-                    className="h-4 w-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500 shrink-0"
+
+                  <AccessSegmentedControl
+                    value={perm}
+                    allowDiagrams={allowDiag}
+                    targetLabel={`note ${titleText}`}
+                    onChangeLevel={(lvl) =>
+                      onSetNotesMcpPermission(
+                        [n.id],
+                        lvl,
+                        lvl === 'readwrite' ? allowDiag : false,
+                      )
+                    }
+                    onToggleDiagrams={() =>
+                      onSetNotesMcpPermission([n.id], 'readwrite', !allowDiag)
+                    }
                   />
-                </label>
+                </div>
               );
             })}
             {node.children.map((child) => renderFolderBranch(child, depth + 1))}
@@ -522,13 +704,17 @@ export const McpModal: React.FC<McpModalProps> = ({
       (n.title || 'Untitled Note').toLowerCase().includes(normalizedFilter),
   );
   const rootNoteIds = folderTree.rootNotes.map((n) => n.id);
-  const rootSharedCount = folderTree.rootNotes.filter((n) => Boolean(n.exposeToMcp)).length;
-  const rootState: 'all' | 'some' | 'none' =
-    folderTree.rootNotes.length === 0 || rootSharedCount === 0
-      ? 'none'
-      : rootSharedCount === folderTree.rootNotes.length
-        ? 'all'
-        : 'some';
+  const rootReadWriteCount = folderTree.rootNotes.filter(
+    (n) => getEffectiveNoteMcpPermission(n) === 'readwrite',
+  ).length;
+  const rootSharedCount = folderTree.rootNotes.filter(
+    (n) => getEffectiveNoteMcpPermission(n) !== 'none',
+  ).length;
+  const rootPermission: McpAccessLevel =
+    rootReadWriteCount > 0 ? 'readwrite' : rootSharedCount > 0 ? 'read' : 'none';
+  const rootAllowDiagrams =
+    rootPermission === 'readwrite' &&
+    folderTree.rootNotes.some((n) => getEffectiveNoteAllowDiagrams(n));
   const isRootCollapsed = normalizedFilter ? false : Boolean(collapsedFolderIds.__root__);
 
   return (
@@ -537,13 +723,13 @@ export const McpModal: React.FC<McpModalProps> = ({
         role="dialog"
         aria-modal="true"
         aria-labelledby="mcp-modal-title"
-        className="w-full max-w-2xl 2xl:max-w-3xl max-h-[90vh] flex flex-col rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden"
+        className="w-full max-w-3xl 2xl:max-w-4xl max-h-[90vh] flex flex-col rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden"
       >
         <div className="flex items-center justify-between px-6 py-4 border-b border-slate-200 dark:border-slate-800">
           <div className="flex items-center gap-2.5">
             <Plug className="w-5 h-5 text-indigo-600 dark:text-indigo-400" />
             <h2 id="mcp-modal-title" className="text-base font-semibold text-slate-900 dark:text-white">
-              MCP Connect — Coding Agents
+              MCP Connect — Coding Agents & Permissions
             </h2>
           </div>
           <button
@@ -560,38 +746,73 @@ export const McpModal: React.FC<McpModalProps> = ({
           {!session ? (
             <div className="p-4 rounded-xl border border-amber-200 dark:border-amber-900 bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-200 text-xs leading-relaxed">
               You are currently in Offline-Only Local Mode. Sign in to your Docker server account to
-              mint an active MCP Bearer token. You can still preview client configs for Google
-              Antigravity, OpenCode, LM Studio, Claude Code, Cursor, Codex, and Hermes Agent below.
+              mint scoped MCP tokens. Folder and note access permissions configured below are saved in
+              your vault and applied automatically once signed in.
             </div>
           ) : (
             <>
               {/* 1. Token management (requires signed-in session) */}
               <div className="space-y-3">
-                <div className="flex items-center justify-between">
+                <div className="flex items-center justify-between gap-2">
                   <h3 className="text-xs font-semibold text-slate-700 dark:text-slate-200">
-                    1. Mint Scoped MCP Token
+                    1. Mint & Scope MCP Tokens
                   </h3>
                   <span className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
                     {sharedCount} / {activeNotes.length} notes shared with MCP
                   </span>
                 </div>
 
-                <form onSubmit={createToken} className="flex items-center gap-2">
-                  <input
-                    type="text"
-                    aria-label="MCP token label"
-                    value={label}
-                    onChange={(e) => setLabel(e.target.value)}
-                    placeholder="Token label (e.g. Antigravity / OpenCode)"
-                    className="flex-1 px-3 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
-                  />
-                  <button
-                    type="submit"
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-medium whitespace-nowrap"
-                  >
-                    <KeyRound className="w-3.5 h-3.5" />
-                    Generate Token
-                  </button>
+                <form onSubmit={createToken} className="space-y-2">
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="text"
+                      aria-label="MCP token label"
+                      value={label}
+                      onChange={(e) => setLabel(e.target.value)}
+                      placeholder="Token label (e.g. OpenCode Project A)"
+                      className="flex-1 px-3 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+                    />
+                    <button
+                      type="submit"
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-medium whitespace-nowrap shrink-0"
+                    >
+                      <KeyRound className="w-3.5 h-3.5" />
+                      Generate Token
+                    </button>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-4 text-xs text-slate-600 dark:text-slate-300">
+                    <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                      Capabilities:
+                    </span>
+                    <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={newScopes.read}
+                        onChange={(e) => updateNewScope('read', e.target.checked)}
+                        className="h-3.5 w-3.5 rounded border-slate-300 text-sky-600 focus:ring-sky-500"
+                      />
+                      <span>Read & Search</span>
+                    </label>
+                    <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={newScopes.write}
+                        onChange={(e) => updateNewScope('write', e.target.checked)}
+                        className="h-3.5 w-3.5 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
+                      />
+                      <span>Write & Tag Notes</span>
+                    </label>
+                    <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={newScopes.diagrams}
+                        onChange={(e) => updateNewScope('diagrams', e.target.checked)}
+                        className="h-3.5 w-3.5 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+                      />
+                      <span>Add / Edit Diagrams</span>
+                    </label>
+                  </div>
                 </form>
 
                 {newlyCreatedToken && (
@@ -607,7 +828,7 @@ export const McpModal: React.FC<McpModalProps> = ({
                         type="button"
                         onClick={() => copyText(newlyCreatedToken, 'token')}
                         aria-label="Copy MCP token"
-                        className="px-2.5 py-1 rounded bg-emerald-600 text-white text-xs font-medium inline-flex items-center gap-1"
+                        className="px-2.5 py-1 rounded bg-emerald-600 text-white text-xs font-medium inline-flex items-center gap-1 whitespace-nowrap shrink-0"
                       >
                         {copied === 'token' ? (
                           <Check className="w-3.5 h-3.5" />
@@ -624,8 +845,12 @@ export const McpModal: React.FC<McpModalProps> = ({
                   <div className="divide-y divide-slate-200 dark:divide-slate-800 rounded-lg border border-slate-200 dark:border-slate-800">
                     {tokens.map((t) => {
                       const isRenaming = renamingTokenId === t.id;
+                      const scopes = t.scopes ?? DEFAULT_NEW_SCOPES;
                       return (
-                        <div key={t.id} className="flex items-center justify-between gap-2 px-3 py-2 text-xs">
+                        <div
+                          key={t.id}
+                          className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs"
+                        >
                           {isRenaming ? (
                             <form
                               onSubmit={(e) => {
@@ -670,7 +895,54 @@ export const McpModal: React.FC<McpModalProps> = ({
                                 <span className="mx-1 text-slate-400">·</span>
                                 <code className="text-slate-500 font-mono">{t.prefix}...</code>
                               </div>
-                              <div className="flex items-center gap-1 shrink-0">
+
+                              <div className="flex items-center gap-1.5 shrink-0">
+                                <div
+                                  role="group"
+                                  aria-label={`Capability scopes for token ${t.label}`}
+                                  className="inline-flex items-center gap-1"
+                                >
+                                  <button
+                                    type="button"
+                                    aria-pressed={scopes.read}
+                                    aria-label={`Toggle Read scope for token ${t.label}`}
+                                    onClick={() => void toggleTokenScope(t, 'read')}
+                                    className={`px-2 py-0.5 rounded border text-[11px] font-medium whitespace-nowrap ${
+                                      scopes.read
+                                        ? 'border-sky-600 bg-sky-600 text-white'
+                                        : 'border-slate-200 dark:border-slate-700 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200'
+                                    }`}
+                                  >
+                                    Read
+                                  </button>
+                                  <button
+                                    type="button"
+                                    aria-pressed={scopes.write}
+                                    aria-label={`Toggle Write scope for token ${t.label}`}
+                                    onClick={() => void toggleTokenScope(t, 'write')}
+                                    className={`px-2 py-0.5 rounded border text-[11px] font-medium whitespace-nowrap ${
+                                      scopes.write
+                                        ? 'border-emerald-600 bg-emerald-600 text-white'
+                                        : 'border-slate-200 dark:border-slate-700 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200'
+                                    }`}
+                                  >
+                                    Write
+                                  </button>
+                                  <button
+                                    type="button"
+                                    aria-pressed={scopes.write && scopes.diagrams}
+                                    aria-label={`Toggle Diagrams scope for token ${t.label}`}
+                                    onClick={() => void toggleTokenScope(t, 'diagrams')}
+                                    className={`px-2 py-0.5 rounded border text-[11px] font-medium whitespace-nowrap ${
+                                      scopes.write && scopes.diagrams
+                                        ? 'border-indigo-600 bg-indigo-600 text-white'
+                                        : 'border-slate-200 dark:border-slate-700 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200'
+                                    }`}
+                                  >
+                                    Diagrams
+                                  </button>
+                                </div>
+
                                 <button
                                   type="button"
                                   onClick={() => {
@@ -704,31 +976,40 @@ export const McpModal: React.FC<McpModalProps> = ({
             </>
           )}
 
-          {/* 2. Folder & Per-File Access Toggle (always visible so users can select folders & exclude files) */}
+          {/* 2. Folder & Per-File Permission Matrix */}
           <div className="space-y-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <h3 className="text-xs font-semibold text-slate-700 dark:text-slate-200">
-                  {session ? '2. Choose Folders & Notes Exposed to Agents' : 'Choose Folders & Notes Exposed to Agents'}
+                  {session
+                    ? '2. Folder & File Access Permissions'
+                    : 'Folder & File Access Permissions'}
                 </h3>
                 {!session && (
                   <span className="text-[11px] text-slate-400 dark:text-slate-500 tabular-nums">
-                    {sharedCount} / {activeNotes.length} selected
+                    {sharedCount} / {activeNotes.length} shared
                   </span>
                 )}
               </div>
-              <div className="flex items-center gap-1.5">
+              <div className="flex flex-wrap items-center gap-1.5">
                 <button
                   type="button"
-                  onClick={() => onBatchSetNotesMcp(activeNotes.map((n) => n.id), true)}
-                  className="px-2 py-1 rounded-md border border-slate-200 dark:border-slate-700 text-[11px] font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+                  onClick={() => applyAllPermission('read')}
+                  className="px-2 py-1 rounded-md border border-slate-200 dark:border-slate-700 text-[11px] font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 whitespace-nowrap"
                 >
-                  Select All
+                  All Read-Only
                 </button>
                 <button
                   type="button"
-                  onClick={() => onBatchSetNotesMcp(activeNotes.map((n) => n.id), false)}
-                  className="px-2 py-1 rounded-md border border-slate-200 dark:border-slate-700 text-[11px] font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+                  onClick={() => applyAllPermission('readwrite')}
+                  className="px-2 py-1 rounded-md border border-slate-200 dark:border-slate-700 text-[11px] font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 whitespace-nowrap"
+                >
+                  All Read & Write
+                </button>
+                <button
+                  type="button"
+                  onClick={() => applyAllPermission('none')}
+                  className="px-2 py-1 rounded-md border border-slate-200 dark:border-slate-700 text-[11px] font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 whitespace-nowrap"
                 >
                   Clear All
                 </button>
@@ -737,7 +1018,7 @@ export const McpModal: React.FC<McpModalProps> = ({
                     type="button"
                     onClick={handleSyncBridge}
                     disabled={syncingBridge}
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 whitespace-nowrap"
                   >
                     <RefreshCw className={`w-3.5 h-3.5 ${syncingBridge ? 'animate-spin' : ''}`} />
                     Sync MCP Bridge
@@ -747,9 +1028,9 @@ export const McpModal: React.FC<McpModalProps> = ({
             </div>
 
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              Select an entire folder to share all files inside it, then uncheck any individual
-              files you want to exclude from the AI agent. Unchecked notes stay zero-knowledge
-              encrypted.
+              Set folder-level access (Off, Read, Read &amp; Write) to let agents read specs, create
+              new notes, or build diagrams in a project folder, then lock individual files (like
+              PROJECT.md) to Read Only. Notes set to Off remain zero-knowledge encrypted.
             </p>
 
             <div className="relative">
@@ -764,12 +1045,12 @@ export const McpModal: React.FC<McpModalProps> = ({
               />
             </div>
 
-            <div className="max-h-56 overflow-y-auto divide-y divide-slate-200 dark:divide-slate-800 rounded-lg border border-slate-200 dark:border-slate-800">
+            <div className="max-h-72 overflow-y-auto divide-y divide-slate-200 dark:divide-slate-800 rounded-lg border border-slate-200 dark:border-slate-800">
               {folderTree.roots.map((rootNode) => renderFolderBranch(rootNode, 0))}
 
               {visibleRootNotes.length > 0 && (
                 <div>
-                  <div className="flex items-center justify-between gap-2 px-2.5 py-2 bg-slate-50/80 dark:bg-slate-800/35 hover:bg-slate-100/80 dark:hover:bg-slate-800/60">
+                  <div className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-2 bg-slate-50/80 dark:bg-slate-800/35 hover:bg-slate-100/80 dark:hover:bg-slate-800/60">
                     <div className="flex items-center gap-1.5 min-w-0">
                       <button
                         type="button"
@@ -797,32 +1078,38 @@ export const McpModal: React.FC<McpModalProps> = ({
                         Root (Unfiled)
                       </button>
                       <span className="text-[11px] text-slate-400 dark:text-slate-500 tabular-nums shrink-0">
-                        {rootSharedCount}/{folderTree.rootNotes.length} included
+                        {rootSharedCount}/{folderTree.rootNotes.length} shared
                       </span>
                     </div>
-                    <label className="inline-flex items-center gap-1.5 text-[11px] font-medium text-slate-600 dark:text-slate-300 cursor-pointer shrink-0">
-                      <span>{rootState === 'all' ? 'All Shared' : 'Entire Folder'}</span>
-                      <input
-                        type="checkbox"
-                        checked={rootState === 'all'}
-                        ref={(el) => {
-                          if (el) el.indeterminate = rootState === 'some';
-                        }}
-                        onChange={() => onBatchSetNotesMcp(rootNoteIds, rootState !== 'all')}
-                        aria-label="Share all unfiled root notes with MCP"
-                        className="h-4 w-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
-                      />
-                    </label>
+
+                    <AccessSegmentedControl
+                      value={rootPermission}
+                      allowDiagrams={rootAllowDiagrams}
+                      targetLabel="folder Root (Unfiled)"
+                      onChangeLevel={(lvl) =>
+                        onSetFolderMcpPermission(
+                          null,
+                          lvl,
+                          lvl === 'readwrite' ? rootAllowDiagrams : false,
+                        )
+                      }
+                      onToggleDiagrams={() =>
+                        onSetFolderMcpPermission(null, 'readwrite', !rootAllowDiagrams)
+                      }
+                    />
                   </div>
 
                   {!isRootCollapsed && (
                     <div className="divide-y divide-slate-100 dark:divide-slate-800/70">
                       {visibleRootNotes.map((n) => {
                         const noteColorMeta = n.color ? FOLDER_COLORS[n.color] : null;
+                        const perm = getEffectiveNoteMcpPermission(n);
+                        const allowDiag = getEffectiveNoteAllowDiagrams(n);
+                        const titleText = n.title || 'Untitled Note';
                         return (
-                          <label
+                          <div
                             key={n.id}
-                            className="flex items-center justify-between gap-3 pl-8 pr-3 py-1.5 text-xs cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800/30"
+                            className="flex flex-wrap items-center justify-between gap-2 pl-8 pr-3 py-1.5 text-xs hover:bg-slate-50 dark:hover:bg-slate-800/30"
                           >
                             <span className="inline-flex items-center gap-2 min-w-0 text-slate-700 dark:text-slate-200">
                               <VaultIcon
@@ -832,7 +1119,7 @@ export const McpModal: React.FC<McpModalProps> = ({
                                   noteColorMeta ? noteColorMeta.iconClass : 'text-slate-400'
                                 }`}
                               />
-                              <span className="truncate">{n.title || 'Untitled Note'}</span>
+                              <span className="truncate">{titleText}</span>
                               {noteColorMeta && (
                                 <span
                                   className="w-2 h-2 rounded-full shrink-0"
@@ -841,14 +1128,23 @@ export const McpModal: React.FC<McpModalProps> = ({
                                 />
                               )}
                             </span>
-                            <input
-                              type="checkbox"
-                              checked={Boolean(n.exposeToMcp)}
-                              onChange={() => onToggleNoteMcp(n.id)}
-                              aria-label={`Include note ${n.title || 'Untitled Note'} in MCP`}
-                              className="h-4 w-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500 shrink-0"
+
+                            <AccessSegmentedControl
+                              value={perm}
+                              allowDiagrams={allowDiag}
+                              targetLabel={`note ${titleText}`}
+                              onChangeLevel={(lvl) =>
+                                onSetNotesMcpPermission(
+                                  [n.id],
+                                  lvl,
+                                  lvl === 'readwrite' ? allowDiag : false,
+                                )
+                              }
+                              onToggleDiagrams={() =>
+                                onSetNotesMcpPermission([n.id], 'readwrite', !allowDiag)
+                              }
                             />
-                          </label>
+                          </div>
                         );
                       })}
                     </div>
@@ -856,7 +1152,7 @@ export const McpModal: React.FC<McpModalProps> = ({
                 </div>
               )}
 
-              {activeNotes.length === 0 && folders.filter((f) => !f.deleted).length === 0 && (
+              {activeNotes.length === 0 && activeFolders.length === 0 && (
                 <div className="px-3 py-4 text-xs text-center text-slate-400">
                   No notes or folders yet.
                 </div>

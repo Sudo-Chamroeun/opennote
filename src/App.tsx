@@ -65,6 +65,7 @@ import type {
   EncryptedEnvelope,
   FolderColor,
   FolderItem,
+  McpAccessLevel,
   NoteItem,
   ShareLinkInfo,
   VaultIconId,
@@ -113,9 +114,15 @@ import {
 } from './utils/transfer';
 import {
   FOLDER_COLORS,
+  buildFolderTree,
+  collectFolderSubtreeIds,
   collectShareSnapshot,
   getAllNoteTags,
+  getEffectiveFolderMcpPermission,
+  getEffectiveNoteAllowDiagrams,
+  getEffectiveNoteMcpPermission,
   getFolderBreadcrumbs,
+  getFolderMcpStats,
   getSyncUserLabel,
   isDescendantFolder,
   mergeVersionedItems,
@@ -620,7 +627,19 @@ export default function App() {
         const data = (await res.json()) as {
           notes: EncryptedEnvelope[];
           folders: EncryptedEnvelope[];
-          mcpInbox: Array<{ id: string; title: string; content: string; tags: string[]; createdAt: number }>;
+          mcpInbox: Array<{
+            id: string;
+            action?: 'create' | 'upsert';
+            noteId?: string;
+            folderId?: string | null;
+            folderPath?: string;
+            title: string;
+            content: string;
+            tags: string[];
+            allowDiagrams?: boolean;
+            createdAt: number;
+            updatedAt?: number;
+          }>;
           syncedAt: number;
         };
 
@@ -644,28 +663,58 @@ export default function App() {
           }
         }
 
-        const inboxNotes: NoteItem[] = (data.mcpInbox ?? []).map((item) => ({
-          id: item.id,
-          title: item.title,
-          content: item.content,
-          folderId: null,
-          tags: item.tags,
-          createdAt: item.createdAt,
-          updatedAt: Date.now(),
-          version: 1,
-          exposeToMcp: true,
-        }));
-
         // Always merge against live refs so keystrokes typed while syncing are NEVER lost
         const liveNotes = notesRef.current;
         const liveFolders = foldersRef.current;
         const livePending = pendingRef.current;
 
-        let mergedNotes = mergeVersionedItems(
-          mergeVersionedItems(liveNotes, decryptedNotes),
-          inboxNotes,
-        );
+        const baseMergedNotes = mergeVersionedItems(liveNotes, decryptedNotes);
         let mergedFolders = mergeVersionedItems(liveFolders, decryptedFolders);
+
+        const baseNoteMap = new Map(baseMergedNotes.map((n) => [n.id, n]));
+        const activeFolderIds = new Set(
+          mergedFolders.filter((f) => !f.deleted).map((f) => f.id),
+        );
+        const inboxNotes: NoteItem[] = (data.mcpInbox ?? []).map((item) => {
+          const targetId = item.noteId || item.id;
+          const existing = baseNoteMap.get(targetId);
+          const resolvedFolderId =
+            item.folderId && activeFolderIds.has(item.folderId)
+              ? item.folderId
+              : existing?.folderId ?? null;
+          if (existing) {
+            return {
+              ...existing,
+              title: item.title || existing.title,
+              content: item.content,
+              tags: item.tags,
+              folderId: resolvedFolderId,
+              updatedAt: Math.max(Date.now(), item.updatedAt ?? Date.now(), existing.updatedAt + 1),
+              version: existing.version + 1,
+              exposeToMcp: true,
+              mcpPermission: existing.mcpPermission ?? 'readwrite',
+              allowMcpDiagrams:
+                item.allowDiagrams !== undefined
+                  ? Boolean(item.allowDiagrams)
+                  : existing.allowMcpDiagrams,
+            };
+          }
+          return {
+            id: targetId,
+            title: item.title,
+            content: item.content,
+            folderId: resolvedFolderId,
+            tags: item.tags,
+            createdAt: item.createdAt,
+            updatedAt: item.updatedAt ?? Date.now(),
+            version: 1,
+            exposeToMcp: true,
+            mcpPermission: 'readwrite',
+            allowMcpDiagrams: Boolean(item.allowDiagrams),
+          };
+        });
+
+        let mergedNotes = mergeVersionedItems(baseMergedNotes, inboxNotes);
 
         const stillDirtyNoteIds = livePending.dirtyNoteIds.filter((id) => {
           const sentVer = sentNoteVersions.get(id);
@@ -1639,24 +1688,79 @@ export default function App() {
     });
   };
 
-  const handleSyncMcpBridge = async (): Promise<number> => {
+  const syncMcpState = async (
+    nextNotes: NoteItem[] = notesRef.current,
+    nextFolders: FolderItem[] = foldersRef.current,
+  ): Promise<number> => {
     if (!vaultCtx?.session) return 0;
-    const folderMap = new Map(foldersRef.current.filter((f) => !f.deleted).map((f) => [f.id, f]));
+    const activeFolders = nextFolders.filter((f) => !f.deleted);
+    const activeNotes = nextNotes.filter((n) => !n.deleted);
     const buildPath = (folderId: string | null) => {
-      const chain = getFolderBreadcrumbs(Array.from(folderMap.values()), folderId);
+      const chain = getFolderBreadcrumbs(activeFolders, folderId);
       return chain.map((c) => c.name).join('/') || '/';
     };
 
-    const shared = notesRef.current
-      .filter((n) => !n.deleted && n.exposeToMcp)
-      .map((n) => ({
+    const sharedNotes = activeNotes
+      .map((n) => ({ note: n, permission: getEffectiveNoteMcpPermission(n) }))
+      .filter(({ permission }) => permission !== 'none')
+      .map(({ note: n, permission }) => ({
         id: n.id,
         title: n.title,
+        folderId: n.folderId,
         folderPath: buildPath(n.folderId),
         tags: getAllNoteTags(n),
         content: n.content,
+        permission,
+        allowDiagrams: getEffectiveNoteAllowDiagrams(n),
         updatedAt: n.updatedAt,
       }));
+
+    const tree = buildFolderTree(activeFolders, activeNotes);
+    const folderSnapshots: Array<{
+      id: string;
+      name: string;
+      folderPath: string;
+      permission: McpAccessLevel;
+      allowDiagrams: boolean;
+      updatedAt: number;
+    }> = [];
+
+    const walk = (nodes: ReturnType<typeof buildFolderTree>['roots']) => {
+      for (const node of nodes) {
+        const stats = getFolderMcpStats(node);
+        const permission = getEffectiveFolderMcpPermission(node.folder, stats);
+        if (permission !== 'none') {
+          folderSnapshots.push({
+            id: node.folder.id,
+            name: node.folder.name,
+            folderPath: buildPath(node.folder.id),
+            permission,
+            allowDiagrams: stats.folderAllowDiagrams,
+            updatedAt: node.folder.updatedAt,
+          });
+        }
+        walk(node.children);
+      }
+    };
+    walk(tree.roots);
+
+    const rootSharedNotes = tree.rootNotes.filter(
+      (n) => getEffectiveNoteMcpPermission(n) !== 'none',
+    );
+    const rootHasReadWrite = rootSharedNotes.some(
+      (n) => getEffectiveNoteMcpPermission(n) === 'readwrite',
+    );
+    const rootHasDiagrams = rootSharedNotes.some((n) => getEffectiveNoteAllowDiagrams(n));
+    if (rootSharedNotes.length > 0) {
+      folderSnapshots.push({
+        id: '__root__',
+        name: 'Root (Unfiled)',
+        folderPath: '/',
+        permission: rootHasReadWrite ? 'readwrite' : 'read',
+        allowDiagrams: rootHasDiagrams,
+        updatedAt: Date.now(),
+      });
+    }
 
     await fetch('/api/mcp-bridge/sync', {
       method: 'POST',
@@ -1664,9 +1768,146 @@ export default function App() {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${vaultCtx.session.token}`,
       },
-      body: JSON.stringify({ notes: shared }),
+      body: JSON.stringify({ notes: sharedNotes, folders: folderSnapshots }),
     });
-    return shared.length;
+    return sharedNotes.length;
+  };
+
+  const handleSyncMcpBridge = async (): Promise<number> =>
+    syncMcpState(notesRef.current, foldersRef.current);
+
+  const handleSetNotesMcpPermission = (
+    noteIds: string[],
+    permission: McpAccessLevel,
+    allowDiagrams?: boolean,
+  ) => {
+    const targetSet = new Set(noteIds);
+    if (targetSet.size === 0) return;
+    const now = Date.now();
+    const changedIds: string[] = [];
+    const nextNotes = notesRef.current.map((n) => {
+      if (!targetSet.has(n.id)) return n;
+      const curPerm = getEffectiveNoteMcpPermission(n);
+      const curDiag = getEffectiveNoteAllowDiagrams(n);
+      const nextDiag =
+        permission === 'readwrite'
+          ? allowDiagrams !== undefined
+            ? allowDiagrams
+            : curDiag
+          : false;
+      if (curPerm === permission && curDiag === nextDiag) return n;
+      changedIds.push(n.id);
+      return {
+        ...n,
+        exposeToMcp: permission !== 'none',
+        mcpPermission: permission,
+        allowMcpDiagrams: nextDiag,
+        updatedAt: now,
+        version: n.version + 1,
+      };
+    });
+    if (changedIds.length === 0) return;
+    const nextPending: PendingSyncState = {
+      ...pendingRef.current,
+      dirtyNoteIds: Array.from(new Set([...pendingRef.current.dirtyNoteIds, ...changedIds])),
+    };
+    notesRef.current = nextNotes;
+    pendingRef.current = nextPending;
+    setNotes(nextNotes);
+    setPending(nextPending);
+    persistLocal(nextNotes, foldersRef.current, nextPending);
+    if (vaultCtx?.session) {
+      void syncMcpState(nextNotes, foldersRef.current);
+    }
+  };
+
+  const handleSetFolderMcpPermission = (
+    folderId: string | null,
+    permission: McpAccessLevel,
+    allowDiagrams?: boolean,
+  ) => {
+    const activeFolders = foldersRef.current.filter((f) => !f.deleted);
+    const activeNotes = notesRef.current.filter((n) => !n.deleted);
+    const now = Date.now();
+
+    if (folderId === null) {
+      const rootIds = activeNotes.filter((n) => !n.folderId).map((n) => n.id);
+      handleSetNotesMcpPermission(rootIds, permission, allowDiagrams);
+      return;
+    }
+
+    const tree = buildFolderTree(activeFolders, activeNotes);
+    const findTreeNode = (
+      nodes: ReturnType<typeof buildFolderTree>['roots'],
+    ): (typeof nodes)[number] | null => {
+      for (const node of nodes) {
+        if (node.folder.id === folderId) return node;
+        const found = findTreeNode(node.children);
+        if (found) return found;
+      }
+      return null;
+    };
+    const targetNode = findTreeNode(tree.roots);
+    if (!targetNode) return;
+
+    const subtreeFolderIds = new Set(collectFolderSubtreeIds(targetNode));
+    const touchedFolderIds: string[] = [];
+    const nextFolders = foldersRef.current.map((f) => {
+      if (!subtreeFolderIds.has(f.id)) return f;
+      const nextDiag =
+        permission === 'readwrite'
+          ? allowDiagrams !== undefined
+            ? allowDiagrams
+            : Boolean(f.allowMcpDiagrams)
+          : false;
+      touchedFolderIds.push(f.id);
+      return {
+        ...f,
+        mcpPermission: permission,
+        allowMcpDiagrams: nextDiag,
+        updatedAt: now,
+        version: f.version + 1,
+      };
+    });
+
+    const touchedNoteIds: string[] = [];
+    const nextNotes = notesRef.current.map((n) => {
+      if (n.deleted || !n.folderId || !subtreeFolderIds.has(n.folderId)) return n;
+      const curPerm = getEffectiveNoteMcpPermission(n);
+      const curDiag = getEffectiveNoteAllowDiagrams(n);
+      const nextDiag =
+        permission === 'readwrite'
+          ? allowDiagrams !== undefined
+            ? allowDiagrams
+            : curDiag
+          : false;
+      if (curPerm === permission && curDiag === nextDiag) return n;
+      touchedNoteIds.push(n.id);
+      return {
+        ...n,
+        exposeToMcp: permission !== 'none',
+        mcpPermission: permission,
+        allowMcpDiagrams: nextDiag,
+        updatedAt: now,
+        version: n.version + 1,
+      };
+    });
+
+    const nextPending: PendingSyncState = {
+      ...pendingRef.current,
+      dirtyFolderIds: Array.from(new Set([...pendingRef.current.dirtyFolderIds, ...touchedFolderIds])),
+      dirtyNoteIds: Array.from(new Set([...pendingRef.current.dirtyNoteIds, ...touchedNoteIds])),
+    };
+    foldersRef.current = nextFolders;
+    notesRef.current = nextNotes;
+    pendingRef.current = nextPending;
+    setFolders(nextFolders);
+    setNotes(nextNotes);
+    setPending(nextPending);
+    persistLocal(nextNotes, nextFolders, nextPending);
+    if (vaultCtx?.session) {
+      void syncMcpState(nextNotes, nextFolders);
+    }
   };
 
   const handleClickWikilink = (targetTitle: string) => {
@@ -2410,22 +2651,34 @@ export default function App() {
                     </button>
                   )}
 
-                  <label className="inline-flex items-center gap-1.5 cursor-pointer text-slate-600 dark:text-slate-300 whitespace-nowrap">
-                    <input
-                      type="checkbox"
-                      checked={Boolean(activeNote.exposeToMcp)}
-                      onChange={() =>
-                        mutateNote(activeNote.id, (prev) => ({
-                          ...prev,
-                          exposeToMcp: !prev.exposeToMcp,
-                          updatedAt: Date.now(),
-                          version: prev.version + 1,
-                        }))
+                  <select
+                    aria-label="Note MCP permission"
+                    value={
+                      getEffectiveNoteMcpPermission(activeNote) === 'readwrite'
+                        ? getEffectiveNoteAllowDiagrams(activeNote)
+                          ? 'readwrite_diagrams'
+                          : 'readwrite'
+                        : getEffectiveNoteMcpPermission(activeNote)
+                    }
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      if (val === 'none') {
+                        handleSetNotesMcpPermission([activeNote.id], 'none', false);
+                      } else if (val === 'read') {
+                        handleSetNotesMcpPermission([activeNote.id], 'read', false);
+                      } else if (val === 'readwrite') {
+                        handleSetNotesMcpPermission([activeNote.id], 'readwrite', false);
+                      } else if (val === 'readwrite_diagrams') {
+                        handleSetNotesMcpPermission([activeNote.id], 'readwrite', true);
                       }
-                      className="h-3.5 w-3.5 rounded border-slate-300 text-indigo-600"
-                    />
-                    <span>Expose to MCP</span>
-                  </label>
+                    }}
+                    className="px-2 py-1 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 text-xs"
+                  >
+                    <option value="none">MCP: Off</option>
+                    <option value="read">MCP: Read Only</option>
+                    <option value="readwrite">MCP: Read & Write</option>
+                    <option value="readwrite_diagrams">MCP: R/W + Diagrams</option>
+                  </select>
 
                   <span className="tabular-nums whitespace-nowrap">{wordCount} words</span>
                 </div>
@@ -2624,40 +2877,8 @@ export default function App() {
         session={vaultCtx.session}
         folders={folders}
         notes={notes}
-        onToggleNoteMcp={(noteId) =>
-          mutateNote(noteId, (prev) => ({
-            ...prev,
-            exposeToMcp: !prev.exposeToMcp,
-            updatedAt: Date.now(),
-            version: prev.version + 1,
-          }))
-        }
-        onBatchSetNotesMcp={(noteIds, expose) => {
-          const targetSet = new Set(noteIds);
-          if (targetSet.size === 0) return;
-          const now = Date.now();
-          const changedIds: string[] = [];
-          const nextNotes = notesRef.current.map((n) => {
-            if (!targetSet.has(n.id) || Boolean(n.exposeToMcp) === expose) return n;
-            changedIds.push(n.id);
-            return {
-              ...n,
-              exposeToMcp: expose,
-              updatedAt: now,
-              version: n.version + 1,
-            };
-          });
-          if (changedIds.length === 0) return;
-          const nextPending: PendingSyncState = {
-            ...pendingRef.current,
-            dirtyNoteIds: Array.from(new Set([...pendingRef.current.dirtyNoteIds, ...changedIds])),
-          };
-          notesRef.current = nextNotes;
-          pendingRef.current = nextPending;
-          setNotes(nextNotes);
-          setPending(nextPending);
-          persistLocal(nextNotes, foldersRef.current, nextPending);
-        }}
+        onSetNotesMcpPermission={handleSetNotesMcpPermission}
+        onSetFolderMcpPermission={handleSetFolderMcpPermission}
         onSyncMcpBridge={handleSyncMcpBridge}
       />
 

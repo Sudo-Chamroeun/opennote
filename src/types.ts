@@ -99,6 +99,14 @@ export type VaultIconId =
   | 'person'
   | 'brain';
 
+export type McpAccessLevel = 'none' | 'read' | 'readwrite';
+
+export interface McpTokenScopes {
+  read: boolean;
+  write: boolean;
+  diagrams: boolean;
+}
+
 export interface NoteItem {
   id: string;
   title: string;
@@ -112,6 +120,8 @@ export interface NoteItem {
   version: number;
   deleted?: boolean;
   exposeToMcp?: boolean;
+  mcpPermission?: McpAccessLevel;
+  allowMcpDiagrams?: boolean;
 }
 
 export type FolderColor =
@@ -134,6 +144,8 @@ export interface FolderItem {
   updatedAt: number;
   version: number;
   deleted?: boolean;
+  mcpPermission?: McpAccessLevel;
+  allowMcpDiagrams?: boolean;
 }
 
 export type EditorFontFamily =
@@ -179,6 +191,7 @@ export interface McpTokenInfo {
   id: string;
   label: string;
   prefix: string;
+  scopes: McpTokenScopes;
   createdAt: number;
   lastUsedAt?: number;
 }

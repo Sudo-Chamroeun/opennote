@@ -384,6 +384,7 @@ async function startServer() {
       id: t.id,
       label: t.label,
       prefix: t.prefix,
+      scopes: t.scopes,
       createdAt: t.createdAt,
       lastUsedAt: t.lastUsedAt,
     }));
@@ -392,15 +393,24 @@ async function startServer() {
 
   app.post('/api/mcp-tokens', requireActiveUser, (req: AuthenticatedRequest, res) => {
     const label = typeof req.body?.label === 'string' ? req.body.label : 'Agent Workspace';
+    const rawScopes =
+      req.body?.scopes && typeof req.body.scopes === 'object' ? req.body.scopes : undefined;
     const rawToken = `mcp_${crypto.randomBytes(24).toString('hex')}`;
     const prefix = rawToken.slice(0, 12);
-    const record = store.createMcpToken(req.userId!, label, prefix, hashApiToken(rawToken));
+    const record = store.createMcpToken(
+      req.userId!,
+      label,
+      prefix,
+      hashApiToken(rawToken),
+      rawScopes,
+    );
     res.status(201).json({
       token: rawToken,
       info: {
         id: record.id,
         label: record.label,
         prefix: record.prefix,
+        scopes: record.scopes,
         createdAt: record.createdAt,
       },
     });
@@ -408,12 +418,19 @@ async function startServer() {
 
   app.patch('/api/mcp-tokens/:id', requireActiveUser, (req: AuthenticatedRequest, res) => {
     const tokenId = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
-    const label = typeof req.body?.label === 'string' ? req.body.label.trim() : '';
-    if (!label) {
-      res.status(400).json({ error: 'Token label is required' });
+    const rawLabel = typeof req.body?.label === 'string' ? req.body.label.trim() : undefined;
+    const rawScopes =
+      req.body?.scopes && typeof req.body.scopes === 'object' ? req.body.scopes : undefined;
+
+    if (!rawLabel && !rawScopes) {
+      res.status(400).json({ error: 'Token label or scopes update is required' });
       return;
     }
-    const updated = store.renameMcpToken(req.userId!, tokenId, label);
+
+    const updated = store.updateMcpToken(req.userId!, tokenId, {
+      ...(rawLabel ? { label: rawLabel } : {}),
+      ...(rawScopes ? { scopes: rawScopes } : {}),
+    });
     if (!updated) {
       res.status(404).json({ error: 'Token not found' });
       return;
@@ -423,6 +440,7 @@ async function startServer() {
         id: updated.id,
         label: updated.label,
         prefix: updated.prefix,
+        scopes: updated.scopes,
         createdAt: updated.createdAt,
         lastUsedAt: updated.lastUsedAt,
       },
@@ -441,8 +459,9 @@ async function startServer() {
 
   app.post('/api/mcp-bridge/sync', requireActiveUser, (req: AuthenticatedRequest, res) => {
     const notes = Array.isArray(req.body?.notes) ? (req.body.notes as McpNoteSnapshot[]) : [];
-    store.setMcpNotes(req.userId!, notes);
-    res.json({ ok: true, count: notes.length });
+    const folders = Array.isArray(req.body?.folders) ? req.body.folders : [];
+    store.setMcpBridgeState(req.userId!, notes, folders);
+    res.json({ ok: true, count: notes.length, folderCount: folders.length });
   });
 
   // HTTPS Note & Folder Sharing (owner management)

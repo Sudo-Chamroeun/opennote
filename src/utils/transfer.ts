@@ -65,6 +65,8 @@ export function createNoteExportJson(note: NoteItem): ExportPayloadFile {
         ...note,
         folderId: null,
         exposeToMcp: false,
+        mcpPermission: 'none',
+        allowMcpDiagrams: false,
         deleted: undefined,
       },
     ],
@@ -125,11 +127,15 @@ export function createFolderExportJson(
       ...f,
       // Keep internal parent references inside the exported tree; detach the root from external parents
       parentId: snap.folders.some((cand) => cand.id === f.parentId) ? f.parentId : null,
+      mcpPermission: undefined,
+      allowMcpDiagrams: undefined,
       deleted: undefined,
     })),
     notes: snap.notes.map((n) => ({
       ...n,
       exposeToMcp: false,
+      mcpPermission: 'none',
+      allowMcpDiagrams: false,
       deleted: undefined,
     })),
   };
@@ -156,8 +162,19 @@ export function createVaultExportJson(
     kind: 'vault',
     exportedAt: Date.now(),
     title: 'opennote Vault Backup',
-    folders: activeFolders.map((f) => ({ ...f, deleted: undefined })),
-    notes: activeNotes.map((n) => ({ ...n, exposeToMcp: false, deleted: undefined })),
+    folders: activeFolders.map((f) => ({
+      ...f,
+      mcpPermission: undefined,
+      allowMcpDiagrams: undefined,
+      deleted: undefined,
+    })),
+    notes: activeNotes.map((n) => ({
+      ...n,
+      exposeToMcp: false,
+      mcpPermission: 'none',
+      allowMcpDiagrams: false,
+      deleted: undefined,
+    })),
   };
 
   const stamp = new Date().toISOString().slice(0, 10);

@@ -1,4 +1,10 @@
-import type { AuthSession, FolderColor, FolderItem, NoteItem } from '../types';
+import type {
+  AuthSession,
+  FolderColor,
+  FolderItem,
+  McpAccessLevel,
+  NoteItem,
+} from '../types';
 import { extractConceptBlocksFromMarkdown } from './diagram';
 import { extractInlineTags } from './markdown';
 
@@ -254,10 +260,52 @@ export function collectFolderTreeNoteIds(node: FolderTreeNode): string[] {
   return ids;
 }
 
+export function getEffectiveNoteMcpPermission(
+  note: Pick<NoteItem, 'exposeToMcp' | 'mcpPermission'>,
+): McpAccessLevel {
+  if (note.mcpPermission === 'none') return 'none';
+  if (note.mcpPermission === 'readwrite') return 'readwrite';
+  if (note.mcpPermission === 'read') return 'read';
+  return note.exposeToMcp ? 'read' : 'none';
+}
+
+export function getEffectiveNoteAllowDiagrams(
+  note: Pick<NoteItem, 'exposeToMcp' | 'mcpPermission' | 'allowMcpDiagrams'>,
+): boolean {
+  return (
+    getEffectiveNoteMcpPermission(note) === 'readwrite' && Boolean(note.allowMcpDiagrams)
+  );
+}
+
+export function getEffectiveFolderMcpPermission(
+  folder: Pick<FolderItem, 'mcpPermission'>,
+  childStats?: { shared: number; readWriteCount: number },
+): McpAccessLevel {
+  if (folder.mcpPermission === 'none') return 'none';
+  if (folder.mcpPermission === 'readwrite') return 'readwrite';
+  if (folder.mcpPermission === 'read') return 'read';
+  if (childStats && childStats.readWriteCount > 0) return 'readwrite';
+  if (childStats && childStats.shared > 0) return 'read';
+  return 'none';
+}
+
+export function collectFolderSubtreeIds(node: FolderTreeNode): string[] {
+  const ids = [node.folder.id];
+  for (const child of node.children) {
+    ids.push(...collectFolderSubtreeIds(child));
+  }
+  return ids;
+}
+
 export function getFolderMcpStats(node: FolderTreeNode): {
   noteIds: string[];
   total: number;
   shared: number;
+  readOnlyCount: number;
+  readWriteCount: number;
+  diagramCount: number;
+  folderPermission: McpAccessLevel;
+  folderAllowDiagrams: boolean;
   state: 'all' | 'some' | 'none';
 } {
   const collectNotes = (cur: FolderTreeNode): NoteItem[] => [
@@ -266,10 +314,42 @@ export function getFolderMcpStats(node: FolderTreeNode): {
   ];
   const all = collectNotes(node);
   const noteIds = all.map((n) => n.id);
-  const shared = all.filter((n) => Boolean(n.exposeToMcp)).length;
+  let readOnlyCount = 0;
+  let readWriteCount = 0;
+  let diagramCount = 0;
+  for (const n of all) {
+    const perm = getEffectiveNoteMcpPermission(n);
+    if (perm === 'read') readOnlyCount += 1;
+    if (perm === 'readwrite') {
+      readWriteCount += 1;
+      if (getEffectiveNoteAllowDiagrams(n)) {
+        diagramCount += 1;
+      }
+    }
+  }
+  const shared = readOnlyCount + readWriteCount;
+  const folderPermission = getEffectiveFolderMcpPermission(node.folder, {
+    shared,
+    readWriteCount,
+  });
+  const folderAllowDiagrams =
+    folderPermission === 'readwrite' &&
+    (node.folder.allowMcpDiagrams !== undefined
+      ? Boolean(node.folder.allowMcpDiagrams)
+      : diagramCount > 0);
   const state: 'all' | 'some' | 'none' =
     all.length === 0 || shared === 0 ? 'none' : shared === all.length ? 'all' : 'some';
-  return { noteIds, total: all.length, shared, state };
+  return {
+    noteIds,
+    total: all.length,
+    shared,
+    readOnlyCount,
+    readWriteCount,
+    diagramCount,
+    folderPermission,
+    folderAllowDiagrams,
+    state,
+  };
 }
 
 export function getSyncUserLabel(user?: AuthSession['user'] | null): string {

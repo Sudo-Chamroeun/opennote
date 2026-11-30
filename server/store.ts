@@ -5,6 +5,8 @@ import { DatabaseSync } from 'node:sqlite';
 import type {
   EncryptedEnvelope,
   FolderItem,
+  McpAccessLevel,
+  McpTokenScopes,
   NoteItem,
   PublicSharePayload,
   ShareLinkInfo,
@@ -25,12 +27,27 @@ export interface StoredUser {
   lastActiveAt: number;
 }
 
+export const DEFAULT_MCP_TOKEN_SCOPES: McpTokenScopes = {
+  read: true,
+  write: true,
+  diagrams: true,
+};
+
+export function normalizeMcpTokenScopes(raw?: Partial<McpTokenScopes> | null): McpTokenScopes {
+  return {
+    read: raw?.read !== false,
+    write: raw?.write !== false,
+    diagrams: raw?.diagrams !== false,
+  };
+}
+
 export interface StoredMcpToken {
   id: string;
   userId: string;
   label: string;
   prefix: string;
   tokenHash: string;
+  scopes: McpTokenScopes;
   createdAt: number;
   lastUsedAt?: number;
 }
@@ -38,18 +55,36 @@ export interface StoredMcpToken {
 export interface McpNoteSnapshot {
   id: string;
   title: string;
+  folderId?: string | null;
   folderPath: string;
   tags: string[];
   content: string;
+  permission?: McpAccessLevel;
+  allowDiagrams?: boolean;
+  updatedAt: number;
+}
+
+export interface McpFolderSnapshot {
+  id: string;
+  name: string;
+  folderPath: string;
+  permission: McpAccessLevel;
+  allowDiagrams: boolean;
   updatedAt: number;
 }
 
 export interface McpQueuedCreate {
   id: string;
+  action: 'create' | 'upsert';
+  noteId?: string;
+  folderId?: string | null;
+  folderPath?: string;
   title: string;
   content: string;
   tags: string[];
+  allowDiagrams?: boolean;
   createdAt: number;
+  updatedAt: number;
 }
 
 export interface AdminUserSummary {
@@ -148,6 +183,7 @@ export class VaultStore {
         label TEXT NOT NULL,
         prefix TEXT NOT NULL,
         token_hash TEXT NOT NULL UNIQUE,
+        scopes_json TEXT NOT NULL DEFAULT '{"read":true,"write":true,"diagrams":true}',
         created_at INTEGER NOT NULL,
         last_used_at INTEGER,
         FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
@@ -157,9 +193,24 @@ export class VaultStore {
         user_id TEXT NOT NULL,
         id TEXT NOT NULL,
         title TEXT NOT NULL,
+        folder_id TEXT,
         folder_path TEXT NOT NULL,
         tags_json TEXT NOT NULL,
         content TEXT NOT NULL,
+        permission TEXT NOT NULL DEFAULT 'read',
+        allow_diagrams INTEGER NOT NULL DEFAULT 0,
+        updated_at INTEGER NOT NULL,
+        PRIMARY KEY (user_id, id),
+        FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+      );
+
+      CREATE TABLE IF NOT EXISTS mcp_folders (
+        user_id TEXT NOT NULL,
+        id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        folder_path TEXT NOT NULL,
+        permission TEXT NOT NULL DEFAULT 'none',
+        allow_diagrams INTEGER NOT NULL DEFAULT 0,
         updated_at INTEGER NOT NULL,
         PRIMARY KEY (user_id, id),
         FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
@@ -168,10 +219,16 @@ export class VaultStore {
       CREATE TABLE IF NOT EXISTS mcp_inbox (
         id TEXT PRIMARY KEY,
         user_id TEXT NOT NULL,
+        action TEXT NOT NULL DEFAULT 'create',
+        note_id TEXT,
+        folder_id TEXT,
+        folder_path TEXT,
         title TEXT NOT NULL,
         content TEXT NOT NULL,
         tags_json TEXT NOT NULL,
+        allow_diagrams INTEGER NOT NULL DEFAULT 0,
         created_at INTEGER NOT NULL,
+        updated_at INTEGER,
         FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
       );
 
@@ -201,11 +258,26 @@ export class VaultStore {
         ON shared_links(owner_user_id, target_type, target_id);
     `);
 
-    // Safe additive migration for existing SQLite databases
-    try {
-      this.db.exec('ALTER TABLE users ADD COLUMN has_password INTEGER NOT NULL DEFAULT 1;');
-    } catch {
-      // Column already exists
+    // Safe additive migrations for existing SQLite databases
+    const safeAlters = [
+      'ALTER TABLE users ADD COLUMN has_password INTEGER NOT NULL DEFAULT 1;',
+      `ALTER TABLE mcp_tokens ADD COLUMN scopes_json TEXT NOT NULL DEFAULT '{"read":true,"write":true,"diagrams":true}';`,
+      'ALTER TABLE mcp_notes ADD COLUMN folder_id TEXT;',
+      `ALTER TABLE mcp_notes ADD COLUMN permission TEXT NOT NULL DEFAULT 'read';`,
+      'ALTER TABLE mcp_notes ADD COLUMN allow_diagrams INTEGER NOT NULL DEFAULT 0;',
+      `ALTER TABLE mcp_inbox ADD COLUMN action TEXT NOT NULL DEFAULT 'create';`,
+      'ALTER TABLE mcp_inbox ADD COLUMN note_id TEXT;',
+      'ALTER TABLE mcp_inbox ADD COLUMN folder_id TEXT;',
+      'ALTER TABLE mcp_inbox ADD COLUMN folder_path TEXT;',
+      'ALTER TABLE mcp_inbox ADD COLUMN allow_diagrams INTEGER NOT NULL DEFAULT 0;',
+      'ALTER TABLE mcp_inbox ADD COLUMN updated_at INTEGER;',
+    ];
+    for (const sql of safeAlters) {
+      try {
+        this.db.exec(sql);
+      } catch {
+        // Column already exists
+      }
     }
   }
 
@@ -438,16 +510,42 @@ export class VaultStore {
     };
   }
 
-  createMcpToken(userId: string, label: string, prefix: string, tokenHash: string): StoredMcpToken {
+  private mapMcpTokenRow(row: Record<string, unknown>): StoredMcpToken {
+    let parsedScopes: Partial<McpTokenScopes> | null = null;
+    try {
+      parsedScopes = row.scopes_json ? (JSON.parse(String(row.scopes_json)) as Partial<McpTokenScopes>) : null;
+    } catch {
+      parsedScopes = null;
+    }
+    return {
+      id: String(row.id),
+      userId: String(row.user_id),
+      label: String(row.label),
+      prefix: String(row.prefix),
+      tokenHash: String(row.token_hash),
+      scopes: normalizeMcpTokenScopes(parsedScopes),
+      createdAt: Number(row.created_at),
+      lastUsedAt: row.last_used_at ? Number(row.last_used_at) : undefined,
+    };
+  }
+
+  createMcpToken(
+    userId: string,
+    label: string,
+    prefix: string,
+    tokenHash: string,
+    scopes?: Partial<McpTokenScopes>,
+  ): StoredMcpToken {
     const now = Date.now();
     const id = `tok_${crypto.randomUUID().slice(0, 10)}`;
     const cleanLabel = label.trim() || 'Agent Workspace';
+    const cleanScopes = normalizeMcpTokenScopes(scopes);
     this.db
       .prepare(
-        `INSERT INTO mcp_tokens (id, user_id, label, prefix, token_hash, created_at)
-         VALUES (?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO mcp_tokens (id, user_id, label, prefix, token_hash, scopes_json, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
       )
-      .run(id, userId, cleanLabel, prefix, tokenHash, now);
+      .run(id, userId, cleanLabel, prefix, tokenHash, JSON.stringify(cleanScopes), now);
 
     return {
       id,
@@ -455,6 +553,7 @@ export class VaultStore {
       label: cleanLabel,
       prefix,
       tokenHash,
+      scopes: cleanScopes,
       createdAt: now,
     };
   }
@@ -463,37 +562,41 @@ export class VaultStore {
     const rows = this.db
       .prepare('SELECT * FROM mcp_tokens WHERE user_id = ? ORDER BY created_at DESC')
       .all(userId) as Array<Record<string, unknown>>;
-    return rows.map((r) => ({
-      id: String(r.id),
-      userId: String(r.user_id),
-      label: String(r.label),
-      prefix: String(r.prefix),
-      tokenHash: String(r.token_hash),
-      createdAt: Number(r.created_at),
-      lastUsedAt: r.last_used_at ? Number(r.last_used_at) : undefined,
-    }));
+    return rows.map((r) => this.mapMcpTokenRow(r));
+  }
+
+  updateMcpToken(
+    userId: string,
+    tokenId: string,
+    patch: { label?: string; scopes?: Partial<McpTokenScopes> },
+  ): StoredMcpToken | null {
+    const existingRow = this.db
+      .prepare('SELECT * FROM mcp_tokens WHERE user_id = ? AND id = ? LIMIT 1')
+      .get(userId, tokenId) as Record<string, unknown> | undefined;
+    if (!existingRow) return null;
+    const existing = this.mapMcpTokenRow(existingRow);
+
+    const nextLabel =
+      typeof patch.label === 'string' && patch.label.trim() ? patch.label.trim() : existing.label;
+    const nextScopes = patch.scopes
+      ? normalizeMcpTokenScopes({ ...existing.scopes, ...patch.scopes })
+      : existing.scopes;
+
+    this.db
+      .prepare('UPDATE mcp_tokens SET label = ?, scopes_json = ? WHERE user_id = ? AND id = ?')
+      .run(nextLabel, JSON.stringify(nextScopes), userId, tokenId);
+
+    return {
+      ...existing,
+      label: nextLabel,
+      scopes: nextScopes,
+    };
   }
 
   renameMcpToken(userId: string, tokenId: string, label: string): StoredMcpToken | null {
     const cleanLabel = label.trim();
     if (!cleanLabel) return null;
-    const result = this.db
-      .prepare('UPDATE mcp_tokens SET label = ? WHERE user_id = ? AND id = ?')
-      .run(cleanLabel, userId, tokenId);
-    if (Number(result.changes) === 0) return null;
-    const row = this.db
-      .prepare('SELECT * FROM mcp_tokens WHERE user_id = ? AND id = ? LIMIT 1')
-      .get(userId, tokenId) as Record<string, unknown> | undefined;
-    if (!row) return null;
-    return {
-      id: String(row.id),
-      userId: String(row.user_id),
-      label: String(row.label),
-      prefix: String(row.prefix),
-      tokenHash: String(row.token_hash),
-      createdAt: Number(row.created_at),
-      lastUsedAt: row.last_used_at ? Number(row.last_used_at) : undefined,
-    };
+    return this.updateMcpToken(userId, tokenId, { label: cleanLabel });
   }
 
   deleteMcpToken(userId: string, tokenId: string): boolean {
@@ -515,41 +618,98 @@ export class VaultStore {
     const now = Date.now();
     this.db.prepare('UPDATE mcp_tokens SET last_used_at = ? WHERE id = ?').run(now, String(row.id));
     this.touchUserActive(String(row.user_id));
-    return {
-      id: String(row.id),
-      userId: String(row.user_id),
-      label: String(row.label),
-      prefix: String(row.prefix),
-      tokenHash: String(row.token_hash),
-      createdAt: Number(row.created_at),
-      lastUsedAt: now,
-    };
+    const token = this.mapMcpTokenRow(row);
+    return { ...token, lastUsedAt: now };
   }
 
   setMcpNotes(userId: string, snapshots: McpNoteSnapshot[]): void {
+    this.setMcpBridgeState(userId, snapshots, []);
+  }
+
+  setMcpBridgeState(
+    userId: string,
+    snapshots: McpNoteSnapshot[],
+    folders: McpFolderSnapshot[],
+  ): void {
     this.db.exec('BEGIN IMMEDIATE');
     try {
       this.db.prepare('DELETE FROM mcp_notes WHERE user_id = ?').run(userId);
-      const insert = this.db.prepare(
-        `INSERT INTO mcp_notes (user_id, id, title, folder_path, tags_json, content, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      const insertNote = this.db.prepare(
+        `INSERT INTO mcp_notes (user_id, id, title, folder_id, folder_path, tags_json, content, permission, allow_diagrams, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       );
       for (const s of snapshots) {
-        insert.run(
+        const perm: McpAccessLevel =
+          s.permission === 'readwrite' || s.permission === 'none' ? s.permission : 'read';
+        insertNote.run(
           userId,
           s.id,
           s.title,
+          s.folderId ?? null,
           s.folderPath,
           JSON.stringify(s.tags),
           s.content,
+          perm,
+          s.allowDiagrams ? 1 : 0,
           s.updatedAt,
         );
       }
+
+      this.db.prepare('DELETE FROM mcp_folders WHERE user_id = ?').run(userId);
+      const insertFolder = this.db.prepare(
+        `INSERT INTO mcp_folders (user_id, id, name, folder_path, permission, allow_diagrams, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      );
+      for (const f of folders) {
+        const perm: McpAccessLevel =
+          f.permission === 'readwrite' || f.permission === 'read' ? f.permission : 'none';
+        insertFolder.run(
+          userId,
+          f.id,
+          f.name,
+          f.folderPath,
+          perm,
+          f.allowDiagrams ? 1 : 0,
+          f.updatedAt,
+        );
+      }
+
       this.db.exec('COMMIT');
     } catch (err) {
       this.db.exec('ROLLBACK');
       throw err;
     }
+  }
+
+  upsertMcpNoteSnapshot(userId: string, s: McpNoteSnapshot): void {
+    const perm: McpAccessLevel =
+      s.permission === 'readwrite' || s.permission === 'none' ? s.permission : 'read';
+    this.db
+      .prepare(
+        `INSERT INTO mcp_notes (user_id, id, title, folder_id, folder_path, tags_json, content, permission, allow_diagrams, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(user_id, id) DO UPDATE SET
+           title = excluded.title,
+           folder_id = excluded.folder_id,
+           folder_path = excluded.folder_path,
+           tags_json = excluded.tags_json,
+           content = excluded.content,
+           permission = excluded.permission,
+           allow_diagrams = excluded.allow_diagrams,
+           updated_at = excluded.updated_at`,
+      )
+      .run(
+        userId,
+        s.id,
+        s.title,
+        s.folderId ?? null,
+        s.folderPath,
+        JSON.stringify(s.tags),
+        s.content,
+        perm,
+        s.allowDiagrams ? 1 : 0,
+        s.updatedAt,
+      );
   }
 
   getMcpNotes(userId: string): McpNoteSnapshot[] {
@@ -559,28 +719,144 @@ export class VaultStore {
     return rows.map((r) => ({
       id: String(r.id),
       title: String(r.title),
+      folderId: r.folder_id ? String(r.folder_id) : null,
       folderPath: String(r.folder_path),
       tags: JSON.parse(String(r.tags_json || '[]')) as string[],
       content: String(r.content),
+      permission:
+        r.permission === 'readwrite' || r.permission === 'none' ? r.permission : 'read',
+      allowDiagrams: Boolean(r.allow_diagrams),
       updatedAt: Number(r.updated_at),
     }));
   }
 
-  enqueueMcpCreate(userId: string, note: Omit<McpQueuedCreate, 'id' | 'createdAt'>): McpQueuedCreate {
-    const item: McpQueuedCreate = {
-      id: `note_mcp_${crypto.randomUUID().slice(0, 10)}`,
+  getMcpFolders(userId: string): McpFolderSnapshot[] {
+    const rows = this.db
+      .prepare('SELECT * FROM mcp_folders WHERE user_id = ? ORDER BY folder_path ASC')
+      .all(userId) as Array<Record<string, unknown>>;
+    return rows.map((r) => ({
+      id: String(r.id),
+      name: String(r.name),
+      folderPath: String(r.folder_path),
+      permission:
+        r.permission === 'readwrite' || r.permission === 'read' ? r.permission : 'none',
+      allowDiagrams: Boolean(r.allow_diagrams),
+      updatedAt: Number(r.updated_at),
+    }));
+  }
+
+  enqueueMcpWrite(
+    userId: string,
+    params: {
+      action: 'create' | 'upsert';
+      noteId?: string;
+      folderId?: string | null;
+      folderPath?: string;
+      title: string;
+      content: string;
+      tags: string[];
+      allowDiagrams?: boolean;
+    },
+  ): McpQueuedCreate {
+    const now = Date.now();
+    const targetNoteId = params.noteId || `note_mcp_${crypto.randomUUID().slice(0, 10)}`;
+
+    const existing = this.db
+      .prepare('SELECT id, action, created_at FROM mcp_inbox WHERE user_id = ? AND note_id = ? LIMIT 1')
+      .get(userId, targetNoteId) as { id: string; action: string; created_at: number } | undefined;
+
+    if (existing) {
+      const preservedAction: 'create' | 'upsert' =
+        existing.action === 'create' ? 'create' : params.action;
+      this.db
+        .prepare(
+          `UPDATE mcp_inbox
+           SET action = ?, folder_id = ?, folder_path = ?, title = ?, content = ?, tags_json = ?, allow_diagrams = ?, updated_at = ?
+           WHERE user_id = ? AND id = ?`,
+        )
+        .run(
+          preservedAction,
+          params.folderId ?? null,
+          params.folderPath ?? null,
+          params.title,
+          params.content,
+          JSON.stringify(params.tags),
+          params.allowDiagrams ? 1 : 0,
+          now,
+          userId,
+          existing.id,
+        );
+      return {
+        id: targetNoteId,
+        action: preservedAction,
+        noteId: targetNoteId,
+        folderId: params.folderId ?? null,
+        folderPath: params.folderPath,
+        title: params.title,
+        content: params.content,
+        tags: params.tags,
+        allowDiagrams: Boolean(params.allowDiagrams),
+        createdAt: Number(existing.created_at),
+        updatedAt: now,
+      };
+    }
+
+    const rowId = params.action === 'create' ? targetNoteId : `inbox_${crypto.randomUUID().slice(0, 10)}`;
+    this.db
+      .prepare(
+        `INSERT INTO mcp_inbox (id, user_id, action, note_id, folder_id, folder_path, title, content, tags_json, allow_diagrams, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        rowId,
+        userId,
+        params.action,
+        targetNoteId,
+        params.folderId ?? null,
+        params.folderPath ?? null,
+        params.title,
+        params.content,
+        JSON.stringify(params.tags),
+        params.allowDiagrams ? 1 : 0,
+        now,
+        now,
+      );
+
+    return {
+      id: targetNoteId,
+      action: params.action,
+      noteId: targetNoteId,
+      folderId: params.folderId ?? null,
+      folderPath: params.folderPath,
+      title: params.title,
+      content: params.content,
+      tags: params.tags,
+      allowDiagrams: Boolean(params.allowDiagrams),
+      createdAt: now,
+      updatedAt: now,
+    };
+  }
+
+  enqueueMcpCreate(
+    userId: string,
+    note: {
+      title: string;
+      content: string;
+      tags: string[];
+      folderId?: string | null;
+      folderPath?: string;
+      allowDiagrams?: boolean;
+    },
+  ): McpQueuedCreate {
+    return this.enqueueMcpWrite(userId, {
+      action: 'create',
+      folderId: note.folderId,
+      folderPath: note.folderPath,
       title: note.title,
       content: note.content,
       tags: note.tags,
-      createdAt: Date.now(),
-    };
-    this.db
-      .prepare(
-        `INSERT INTO mcp_inbox (id, user_id, title, content, tags_json, created_at)
-         VALUES (?, ?, ?, ?, ?, ?)`,
-      )
-      .run(item.id, userId, item.title, item.content, JSON.stringify(item.tags), item.createdAt);
-    return item;
+      allowDiagrams: note.allowDiagrams,
+    });
   }
 
   drainMcpInbox(userId: string): McpQueuedCreate[] {
@@ -591,11 +867,17 @@ export class VaultStore {
       this.db.prepare('DELETE FROM mcp_inbox WHERE user_id = ?').run(userId);
     }
     return rows.map((r) => ({
-      id: String(r.id),
+      id: String(r.note_id || r.id),
+      action: r.action === 'upsert' ? 'upsert' : 'create',
+      noteId: r.note_id ? String(r.note_id) : String(r.id),
+      folderId: r.folder_id ? String(r.folder_id) : null,
+      folderPath: r.folder_path ? String(r.folder_path) : undefined,
       title: String(r.title),
       content: String(r.content),
       tags: JSON.parse(String(r.tags_json || '[]')) as string[],
+      allowDiagrams: Boolean(r.allow_diagrams),
       createdAt: Number(r.created_at),
+      updatedAt: Number(r.updated_at || r.created_at),
     }));
   }
 

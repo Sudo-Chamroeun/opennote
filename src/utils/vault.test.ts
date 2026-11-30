@@ -3,9 +3,13 @@ import assert from 'node:assert/strict';
 import {
   FOLDER_COLORS,
   buildFolderTree,
+  collectFolderSubtreeIds,
   collectFolderTreeNoteIds,
   collectVaultTags,
   filterNotes,
+  getEffectiveFolderMcpPermission,
+  getEffectiveNoteAllowDiagrams,
+  getEffectiveNoteMcpPermission,
   getFolderBreadcrumbs,
   getFolderMcpStats,
   getSyncUserLabel,
@@ -167,4 +171,83 @@ test('getSyncUserLabel uses username for standard accounts and first word of Gma
 
   assert.equal(getSyncUserLabel(null), 'Note Synced');
 });
+
+test('granular MCP helpers resolve legacy exposeToMcp, read/readwrite/diagram levels, and folder subtrees', () => {
+  assert.equal(getEffectiveNoteMcpPermission({ exposeToMcp: false }), 'none');
+  assert.equal(getEffectiveNoteMcpPermission({ exposeToMcp: true }), 'read');
+  assert.equal(
+    getEffectiveNoteMcpPermission({ exposeToMcp: true, mcpPermission: 'readwrite' }),
+    'readwrite',
+  );
+  assert.equal(
+    getEffectiveNoteMcpPermission({ exposeToMcp: true, mcpPermission: 'none' }),
+    'none',
+  );
+
+  // Diagrams require both readwrite and allowMcpDiagrams
+  assert.equal(
+    getEffectiveNoteAllowDiagrams({ exposeToMcp: true, mcpPermission: 'read', allowMcpDiagrams: true }),
+    false,
+  );
+  assert.equal(
+    getEffectiveNoteAllowDiagrams({
+      exposeToMcp: true,
+      mcpPermission: 'readwrite',
+      allowMcpDiagrams: true,
+    }),
+    true,
+  );
+
+  // Empty folder explicitly shared as readwrite
+  const emptySharedFolder: FolderItem = {
+    id: 'f_empty',
+    name: 'Project Empty',
+    parentId: null,
+    mcpPermission: 'readwrite',
+    allowMcpDiagrams: true,
+    createdAt: now,
+    updatedAt: now,
+    version: 1,
+  };
+  assert.equal(getEffectiveFolderMcpPermission(emptySharedFolder), 'readwrite');
+
+  const projectTree = buildFolderTree(
+    [
+      ...folders,
+      {
+        id: 'f3',
+        name: 'Sub',
+        parentId: 'f2',
+        createdAt: now,
+        updatedAt: now,
+        version: 1,
+      },
+    ],
+    [
+      ...notes,
+      {
+        id: 'n_diag',
+        title: 'DIAGRAM.md',
+        content: '',
+        folderId: 'f2',
+        tags: [],
+        createdAt: now,
+        updatedAt: now,
+        version: 1,
+        exposeToMcp: true,
+        mcpPermission: 'readwrite',
+        allowMcpDiagrams: true,
+      },
+    ],
+  );
+  const backend = projectTree.roots[0];
+  assert.deepEqual(collectFolderSubtreeIds(backend).sort(), ['f1', 'f2', 'f3']);
+  const stats = getFolderMcpStats(backend);
+  assert.equal(stats.readOnlyCount, 1);
+  assert.equal(stats.readWriteCount, 1);
+  assert.equal(stats.diagramCount, 1);
+  assert.equal(stats.folderPermission, 'readwrite');
+  assert.equal(stats.folderAllowDiagrams, true);
+});
+
 
