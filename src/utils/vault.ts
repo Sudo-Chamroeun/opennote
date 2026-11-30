@@ -368,3 +368,66 @@ export function getSyncUserLabel(user?: AuthSession['user'] | null): string {
   return emailFirstWord || 'Note Synced';
 }
 
+export interface TokenLinkScopeLike {
+  allowedFolderIds?: string[] | null;
+  allowedNoteIds?: string[] | null;
+}
+
+export function isMcpTokenScoped(token: TokenLinkScopeLike): boolean {
+  return Array.isArray(token.allowedFolderIds) || Array.isArray(token.allowedNoteIds);
+}
+
+export function doesMcpTokenAccessFolder(
+  token: TokenLinkScopeLike,
+  folderId: string,
+): boolean {
+  if (!isMcpTokenScoped(token)) return true;
+  return Boolean(token.allowedFolderIds?.includes(folderId));
+}
+
+export function doesMcpTokenAccessNote(
+  token: TokenLinkScopeLike,
+  note: Pick<NoteItem, 'id' | 'folderId'>,
+): boolean {
+  if (!isMcpTokenScoped(token)) return true;
+  if (token.allowedNoteIds?.includes(note.id)) return true;
+  const folderKey = note.folderId || '__root__';
+  return Boolean(token.allowedFolderIds?.includes(folderKey));
+}
+
+export function formatMcpTokenLinkSummary(
+  token: TokenLinkScopeLike,
+  folders: Pick<FolderItem, 'id' | 'name' | 'deleted'>[],
+  notes: Pick<NoteItem, 'id' | 'title' | 'deleted'>[],
+): string {
+  if (!isMcpTokenScoped(token)) return 'All shared folders & notes';
+  const activeFolders = new Map(
+    folders.filter((f) => !f.deleted).map((f) => [f.id, f.name]),
+  );
+  const activeNotes = new Map(
+    notes.filter((n) => !n.deleted).map((n) => [n.id, n.title || 'Untitled Note']),
+  );
+
+  const folderNames: string[] = [];
+  for (const fid of token.allowedFolderIds ?? []) {
+    if (fid === '__root__') {
+      folderNames.push('Root (Unfiled)');
+    } else if (activeFolders.has(fid)) {
+      folderNames.push(activeFolders.get(fid)!);
+    }
+  }
+
+  const noteNames: string[] = [];
+  for (const nid of token.allowedNoteIds ?? []) {
+    if (activeNotes.has(nid)) {
+      noteNames.push(activeNotes.get(nid)!);
+    }
+  }
+
+  const combined = [...folderNames, ...noteNames];
+  if (combined.length === 0) return 'No folders or notes linked';
+  if (combined.length <= 2) return `Linked: ${combined.join(', ')}`;
+  return `Linked: ${combined.slice(0, 2).join(', ')} +${combined.length - 2} more`;
+}
+
+

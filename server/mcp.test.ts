@@ -354,3 +354,202 @@ test('MCP router enforces token scopes, folder/file read vs readwrite permission
   assert.match(diagCreate.content, /"title": "Project A Architecture"/);
 });
 
+test('MCP router isolates multiple tokens by linked folders and individual notes', () => {
+  const store = new VaultStore(undefined, ':memory:');
+  const user = store.createUser({
+    email: 'multi@example.com',
+    name: 'multi',
+    passwordHash: 'hash',
+    vaultSalt: 'salt',
+    authProvider: 'password',
+  });
+
+  // Token A: linked strictly to Project A folder
+  const tokenA = `mcp_a_${crypto.randomBytes(6).toString('hex')}`;
+  const recordA = store.createMcpToken(
+    user.id,
+    'OpenCode Project A',
+    tokenA.slice(0, 10),
+    hashApiToken(tokenA),
+    { read: true, write: true, diagrams: true },
+    { allowedFolderIds: ['f_proj_a'], allowedNoteIds: [] },
+  );
+
+  // Token B: linked strictly to Spec.md inside Project B (not the folder itself)
+  const tokenB = `mcp_b_${crypto.randomBytes(6).toString('hex')}`;
+  store.createMcpToken(
+    user.id,
+    'Spec Reviewer',
+    tokenB.slice(0, 10),
+    hashApiToken(tokenB),
+    { read: true, write: true, diagrams: false },
+    { allowedFolderIds: [], allowedNoteIds: ['n_spec'] },
+  );
+
+  // Token C: custom scoped with empty link lists (nothing linked yet)
+  const tokenEmpty = `mcp_empty_${crypto.randomBytes(6).toString('hex')}`;
+  store.createMcpToken(
+    user.id,
+    'Unlinked Agent',
+    tokenEmpty.slice(0, 10),
+    hashApiToken(tokenEmpty),
+    { read: true, write: true, diagrams: true },
+    { allowedFolderIds: [], allowedNoteIds: [] },
+  );
+
+  store.setMcpBridgeState(
+    user.id,
+    [
+      {
+        id: 'n_plan_a',
+        title: 'PLAN_A.md',
+        folderId: 'f_proj_a',
+        folderPath: 'Project A',
+        tags: ['a'],
+        content: 'Plan A',
+        permission: 'readwrite',
+        allowDiagrams: true,
+        updatedAt: Date.now(),
+      },
+      {
+        id: 'n_spec',
+        title: 'Spec.md',
+        folderId: 'f_proj_b',
+        folderPath: 'Project B',
+        tags: ['b'],
+        content: 'Spec B',
+        permission: 'readwrite',
+        allowDiagrams: false,
+        updatedAt: Date.now(),
+      },
+      {
+        id: 'n_other_b',
+        title: 'Internal_B.md',
+        folderId: 'f_proj_b',
+        folderPath: 'Project B',
+        tags: ['b'],
+        content: 'Other B',
+        permission: 'readwrite',
+        allowDiagrams: false,
+        updatedAt: Date.now(),
+      },
+    ],
+    [
+      {
+        id: 'f_proj_a',
+        name: 'Project A',
+        folderPath: 'Project A',
+        permission: 'readwrite',
+        allowDiagrams: true,
+        updatedAt: Date.now(),
+      },
+      {
+        id: 'f_proj_b',
+        name: 'Project B',
+        folderPath: 'Project B',
+        permission: 'readwrite',
+        allowDiagrams: false,
+        updatedAt: Date.now(),
+      },
+    ],
+  );
+
+  const handlers = createMcpRouterHandlers(store);
+  const callRpc = (token: string, method: string, params?: Record<string, unknown>) => {
+    const res = createMockRes();
+    handlers.handlePost(
+      {
+        headers: { authorization: `Bearer ${token}` },
+        query: {},
+        body: { jsonrpc: '2.0', id: 1, method, params },
+      } as unknown as Request,
+      res.res,
+    );
+    return res.result.body as {
+      result?: {
+        isError?: boolean;
+        content?: Array<{ type: string; text: string }>;
+      };
+    };
+  };
+
+  // Token A sees only Project A and PLAN_A.md
+  const aFolders = JSON.parse(
+    callRpc(tokenA, 'tools/call', { name: 'list_folders', arguments: {} }).result!.content![0].text,
+  ) as Array<{ name: string }>;
+  assert.deepEqual(
+    aFolders.map((f) => f.name),
+    ['Project A'],
+  );
+
+  const aNotes = JSON.parse(
+    callRpc(tokenA, 'tools/call', { name: 'list_notes', arguments: {} }).result!.content![0].text,
+  ) as Array<{ title: string }>;
+  assert.deepEqual(
+    aNotes.map((n) => n.title),
+    ['PLAN_A.md'],
+  );
+
+  // Token A cannot read Spec.md or create notes in Project B
+  const aReadB = callRpc(tokenA, 'tools/call', { name: 'read_note', arguments: { id: 'n_spec' } });
+  assert.equal(aReadB.result?.isError, true);
+  const aCreateB = callRpc(tokenA, 'tools/call', {
+    name: 'create_note',
+    arguments: { title: 'Sneak.md', folder: 'Project B', content: 'hi' },
+  });
+  assert.equal(aCreateB.result?.isError, true);
+
+  // Token A CAN create a note in Project A (auto-resolving its single linked writable folder)
+  const aCreateA = callRpc(tokenA, 'tools/call', {
+    name: 'create_note',
+    arguments: { title: 'PROGRESS_A.md', content: 'done' },
+  });
+  assert.notEqual(aCreateA.result?.isError, true);
+
+  // Token B sees ONLY Spec.md (not Internal_B.md or PLAN_A.md) and cannot create notes in Project B because folder wasn't linked
+  const bNotes = JSON.parse(
+    callRpc(tokenB, 'tools/call', { name: 'list_notes', arguments: {} }).result!.content![0].text,
+  ) as Array<{ title: string }>;
+  assert.deepEqual(
+    bNotes.map((n) => n.title),
+    ['Spec.md'],
+  );
+  const bCreateB = callRpc(tokenB, 'tools/call', {
+    name: 'create_note',
+    arguments: { title: 'Unwanted.md', folder: 'Project B', content: 'hi' },
+  });
+  assert.equal(bCreateB.result?.isError, true);
+
+  // Unlinked token sees zero notes and zero folders
+  const emptyNotes = JSON.parse(
+    callRpc(tokenEmpty, 'tools/call', { name: 'list_notes', arguments: {} }).result!.content![0]
+      .text,
+  ) as Array<{ title: string }>;
+  assert.equal(emptyNotes.length, 0);
+
+  // Editing Token A links to include Project B immediately grants access to Project B notes
+  store.updateMcpToken(user.id, recordA.id, {
+    allowedFolderIds: ['f_proj_a', 'f_proj_b'],
+    allowedNoteIds: [],
+  });
+  const aUpdatedNotes = JSON.parse(
+    callRpc(tokenA, 'tools/call', { name: 'list_notes', arguments: {} }).result!.content![0].text,
+  ) as Array<{ title: string }>;
+  assert.ok(aUpdatedNotes.some((n) => n.title === 'Spec.md'));
+  assert.ok(aUpdatedNotes.some((n) => n.title === 'PLAN_A.md'));
+
+  // Resetting Token A back to unrestricted (null/null) grants access to all shared items
+  store.updateMcpToken(user.id, recordA.id, {
+    allowedFolderIds: null,
+    allowedNoteIds: null,
+  });
+  const aAllFolders = JSON.parse(
+    callRpc(tokenA, 'tools/call', { name: 'list_folders', arguments: {} }).result!.content![0].text,
+  ) as Array<{ name: string }>;
+  assert.deepEqual(
+    aAllFolders.map((f) => f.name).sort(),
+    ['Project A', 'Project B'],
+  );
+});
+
+

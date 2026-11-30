@@ -192,6 +192,8 @@ export interface McpTokenInfo {
   label: string;
   prefix: string;
   scopes: McpTokenScopes;
+  allowedFolderIds: string[] | null;
+  allowedNoteIds: string[] | null;
   createdAt: number;
   lastUsedAt?: number;
 }

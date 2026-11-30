@@ -6,7 +6,10 @@ import {
   collectFolderSubtreeIds,
   collectFolderTreeNoteIds,
   collectVaultTags,
+  doesMcpTokenAccessFolder,
+  doesMcpTokenAccessNote,
   filterNotes,
+  formatMcpTokenLinkSummary,
   getEffectiveFolderMcpPermission,
   getEffectiveNoteAllowDiagrams,
   getEffectiveNoteMcpPermission,
@@ -14,6 +17,7 @@ import {
   getFolderMcpStats,
   getSyncUserLabel,
   isDescendantFolder,
+  isMcpTokenScoped,
   mergeVersionedItems,
 } from './vault';
 import type { FolderItem, NoteItem } from '../types';
@@ -249,5 +253,36 @@ test('granular MCP helpers resolve legacy exposeToMcp, read/readwrite/diagram le
   assert.equal(stats.folderPermission, 'readwrite');
   assert.equal(stats.folderAllowDiagrams, true);
 });
+
+test('MCP token link scope helpers compute access and human summaries accurately', () => {
+  const unrestricted = { allowedFolderIds: null, allowedNoteIds: null };
+  assert.equal(isMcpTokenScoped(unrestricted), false);
+  assert.equal(doesMcpTokenAccessFolder(unrestricted, 'f1'), true);
+  assert.equal(doesMcpTokenAccessNote(unrestricted, { id: 'n1', folderId: 'f2' }), true);
+  assert.equal(formatMcpTokenLinkSummary(unrestricted, folders, notes), 'All shared folders & notes');
+
+  const folderScoped = { allowedFolderIds: ['f1'], allowedNoteIds: [] };
+  assert.equal(isMcpTokenScoped(folderScoped), true);
+  assert.equal(doesMcpTokenAccessFolder(folderScoped, 'f1'), true);
+  assert.equal(doesMcpTokenAccessFolder(folderScoped, 'f2'), false);
+  assert.equal(doesMcpTokenAccessNote(folderScoped, { id: 'n3', folderId: 'f1' }), true);
+  assert.equal(doesMcpTokenAccessNote(folderScoped, { id: 'n1', folderId: 'f2' }), false);
+  assert.equal(formatMcpTokenLinkSummary(folderScoped, folders, notes), 'Linked: Backend');
+
+  const noteScoped = { allowedFolderIds: [], allowedNoteIds: ['n2'] };
+  assert.equal(doesMcpTokenAccessFolder(noteScoped, 'f1'), false);
+  assert.equal(doesMcpTokenAccessNote(noteScoped, { id: 'n2', folderId: null }), true);
+  assert.equal(formatMcpTokenLinkSummary(noteScoped, folders, notes), 'Linked: Root Ideas');
+
+  const multiScoped = { allowedFolderIds: ['f1', 'f2', '__root__'], allowedNoteIds: ['n1'] };
+  assert.equal(
+    formatMcpTokenLinkSummary(multiScoped, folders, notes),
+    'Linked: Backend, Auth +2 more',
+  );
+
+  const emptyScoped = { allowedFolderIds: [], allowedNoteIds: [] };
+  assert.equal(formatMcpTokenLinkSummary(emptyScoped, folders, notes), 'No folders or notes linked');
+});
+
 
 

@@ -385,6 +385,8 @@ async function startServer() {
       label: t.label,
       prefix: t.prefix,
       scopes: t.scopes,
+      allowedFolderIds: t.allowedFolderIds,
+      allowedNoteIds: t.allowedNoteIds,
       createdAt: t.createdAt,
       lastUsedAt: t.lastUsedAt,
     }));
@@ -395,6 +397,15 @@ async function startServer() {
     const label = typeof req.body?.label === 'string' ? req.body.label : 'Agent Workspace';
     const rawScopes =
       req.body?.scopes && typeof req.body.scopes === 'object' ? req.body.scopes : undefined;
+    const allowedFolderIds =
+      req.body?.allowedFolderIds === null || Array.isArray(req.body?.allowedFolderIds)
+        ? (req.body.allowedFolderIds as string[] | null)
+        : undefined;
+    const allowedNoteIds =
+      req.body?.allowedNoteIds === null || Array.isArray(req.body?.allowedNoteIds)
+        ? (req.body.allowedNoteIds as string[] | null)
+        : undefined;
+
     const rawToken = `mcp_${crypto.randomBytes(24).toString('hex')}`;
     const prefix = rawToken.slice(0, 12);
     const record = store.createMcpToken(
@@ -403,6 +414,7 @@ async function startServer() {
       prefix,
       hashApiToken(rawToken),
       rawScopes,
+      { allowedFolderIds, allowedNoteIds },
     );
     res.status(201).json({
       token: rawToken,
@@ -411,6 +423,8 @@ async function startServer() {
         label: record.label,
         prefix: record.prefix,
         scopes: record.scopes,
+        allowedFolderIds: record.allowedFolderIds,
+        allowedNoteIds: record.allowedNoteIds,
         createdAt: record.createdAt,
       },
     });
@@ -421,15 +435,31 @@ async function startServer() {
     const rawLabel = typeof req.body?.label === 'string' ? req.body.label.trim() : undefined;
     const rawScopes =
       req.body?.scopes && typeof req.body.scopes === 'object' ? req.body.scopes : undefined;
+    const hasAllowedFolderIds =
+      req.body && Object.prototype.hasOwnProperty.call(req.body, 'allowedFolderIds');
+    const hasAllowedNoteIds =
+      req.body && Object.prototype.hasOwnProperty.call(req.body, 'allowedNoteIds');
+    const allowedFolderIds = hasAllowedFolderIds
+      ? req.body.allowedFolderIds === null || Array.isArray(req.body.allowedFolderIds)
+        ? (req.body.allowedFolderIds as string[] | null)
+        : undefined
+      : undefined;
+    const allowedNoteIds = hasAllowedNoteIds
+      ? req.body.allowedNoteIds === null || Array.isArray(req.body.allowedNoteIds)
+        ? (req.body.allowedNoteIds as string[] | null)
+        : undefined
+      : undefined;
 
-    if (!rawLabel && !rawScopes) {
-      res.status(400).json({ error: 'Token label or scopes update is required' });
+    if (!rawLabel && !rawScopes && allowedFolderIds === undefined && allowedNoteIds === undefined) {
+      res.status(400).json({ error: 'Token label, scopes, or linked folder/note update is required' });
       return;
     }
 
     const updated = store.updateMcpToken(req.userId!, tokenId, {
       ...(rawLabel ? { label: rawLabel } : {}),
       ...(rawScopes ? { scopes: rawScopes } : {}),
+      ...(allowedFolderIds !== undefined ? { allowedFolderIds } : {}),
+      ...(allowedNoteIds !== undefined ? { allowedNoteIds } : {}),
     });
     if (!updated) {
       res.status(404).json({ error: 'Token not found' });
@@ -441,6 +471,8 @@ async function startServer() {
         label: updated.label,
         prefix: updated.prefix,
         scopes: updated.scopes,
+        allowedFolderIds: updated.allowedFolderIds,
+        allowedNoteIds: updated.allowedNoteIds,
         createdAt: updated.createdAt,
         lastUsedAt: updated.lastUsedAt,
       },

@@ -41,6 +41,22 @@ export function normalizeMcpTokenScopes(raw?: Partial<McpTokenScopes> | null): M
   };
 }
 
+export function normalizeMcpTokenIdList(raw: unknown): string[] | null {
+  if (raw === null || raw === undefined) return null;
+  if (!Array.isArray(raw)) return null;
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of raw) {
+    if (typeof item !== 'string') continue;
+    const clean = item.trim();
+    if (clean && !seen.has(clean)) {
+      seen.add(clean);
+      out.push(clean);
+    }
+  }
+  return out;
+}
+
 export interface StoredMcpToken {
   id: string;
   userId: string;
@@ -48,6 +64,8 @@ export interface StoredMcpToken {
   prefix: string;
   tokenHash: string;
   scopes: McpTokenScopes;
+  allowedFolderIds: string[] | null;
+  allowedNoteIds: string[] | null;
   createdAt: number;
   lastUsedAt?: number;
 }
@@ -184,6 +202,8 @@ export class VaultStore {
         prefix TEXT NOT NULL,
         token_hash TEXT NOT NULL UNIQUE,
         scopes_json TEXT NOT NULL DEFAULT '{"read":true,"write":true,"diagrams":true}',
+        allowed_folder_ids_json TEXT,
+        allowed_note_ids_json TEXT,
         created_at INTEGER NOT NULL,
         last_used_at INTEGER,
         FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
@@ -262,6 +282,8 @@ export class VaultStore {
     const safeAlters = [
       'ALTER TABLE users ADD COLUMN has_password INTEGER NOT NULL DEFAULT 1;',
       `ALTER TABLE mcp_tokens ADD COLUMN scopes_json TEXT NOT NULL DEFAULT '{"read":true,"write":true,"diagrams":true}';`,
+      'ALTER TABLE mcp_tokens ADD COLUMN allowed_folder_ids_json TEXT;',
+      'ALTER TABLE mcp_tokens ADD COLUMN allowed_note_ids_json TEXT;',
       'ALTER TABLE mcp_notes ADD COLUMN folder_id TEXT;',
       `ALTER TABLE mcp_notes ADD COLUMN permission TEXT NOT NULL DEFAULT 'read';`,
       'ALTER TABLE mcp_notes ADD COLUMN allow_diagrams INTEGER NOT NULL DEFAULT 0;',
@@ -517,6 +539,22 @@ export class VaultStore {
     } catch {
       parsedScopes = null;
     }
+    let parsedFolderIds: string[] | null = null;
+    try {
+      parsedFolderIds = row.allowed_folder_ids_json
+        ? normalizeMcpTokenIdList(JSON.parse(String(row.allowed_folder_ids_json)))
+        : null;
+    } catch {
+      parsedFolderIds = null;
+    }
+    let parsedNoteIds: string[] | null = null;
+    try {
+      parsedNoteIds = row.allowed_note_ids_json
+        ? normalizeMcpTokenIdList(JSON.parse(String(row.allowed_note_ids_json)))
+        : null;
+    } catch {
+      parsedNoteIds = null;
+    }
     return {
       id: String(row.id),
       userId: String(row.user_id),
@@ -524,6 +562,8 @@ export class VaultStore {
       prefix: String(row.prefix),
       tokenHash: String(row.token_hash),
       scopes: normalizeMcpTokenScopes(parsedScopes),
+      allowedFolderIds: parsedFolderIds,
+      allowedNoteIds: parsedNoteIds,
       createdAt: Number(row.created_at),
       lastUsedAt: row.last_used_at ? Number(row.last_used_at) : undefined,
     };
@@ -535,17 +575,33 @@ export class VaultStore {
     prefix: string,
     tokenHash: string,
     scopes?: Partial<McpTokenScopes>,
+    accessScope?: {
+      allowedFolderIds?: string[] | null;
+      allowedNoteIds?: string[] | null;
+    },
   ): StoredMcpToken {
     const now = Date.now();
     const id = `tok_${crypto.randomUUID().slice(0, 10)}`;
     const cleanLabel = label.trim() || 'Agent Workspace';
     const cleanScopes = normalizeMcpTokenScopes(scopes);
+    const allowedFolderIds = normalizeMcpTokenIdList(accessScope?.allowedFolderIds);
+    const allowedNoteIds = normalizeMcpTokenIdList(accessScope?.allowedNoteIds);
     this.db
       .prepare(
-        `INSERT INTO mcp_tokens (id, user_id, label, prefix, token_hash, scopes_json, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO mcp_tokens (id, user_id, label, prefix, token_hash, scopes_json, allowed_folder_ids_json, allowed_note_ids_json, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
-      .run(id, userId, cleanLabel, prefix, tokenHash, JSON.stringify(cleanScopes), now);
+      .run(
+        id,
+        userId,
+        cleanLabel,
+        prefix,
+        tokenHash,
+        JSON.stringify(cleanScopes),
+        allowedFolderIds === null ? null : JSON.stringify(allowedFolderIds),
+        allowedNoteIds === null ? null : JSON.stringify(allowedNoteIds),
+        now,
+      );
 
     return {
       id,
@@ -554,6 +610,8 @@ export class VaultStore {
       prefix,
       tokenHash,
       scopes: cleanScopes,
+      allowedFolderIds,
+      allowedNoteIds,
       createdAt: now,
     };
   }
@@ -568,7 +626,12 @@ export class VaultStore {
   updateMcpToken(
     userId: string,
     tokenId: string,
-    patch: { label?: string; scopes?: Partial<McpTokenScopes> },
+    patch: {
+      label?: string;
+      scopes?: Partial<McpTokenScopes>;
+      allowedFolderIds?: string[] | null;
+      allowedNoteIds?: string[] | null;
+    },
   ): StoredMcpToken | null {
     const existingRow = this.db
       .prepare('SELECT * FROM mcp_tokens WHERE user_id = ? AND id = ? LIMIT 1')
@@ -581,15 +644,36 @@ export class VaultStore {
     const nextScopes = patch.scopes
       ? normalizeMcpTokenScopes({ ...existing.scopes, ...patch.scopes })
       : existing.scopes;
+    const nextAllowedFolderIds =
+      patch.allowedFolderIds !== undefined
+        ? normalizeMcpTokenIdList(patch.allowedFolderIds)
+        : existing.allowedFolderIds;
+    const nextAllowedNoteIds =
+      patch.allowedNoteIds !== undefined
+        ? normalizeMcpTokenIdList(patch.allowedNoteIds)
+        : existing.allowedNoteIds;
 
     this.db
-      .prepare('UPDATE mcp_tokens SET label = ?, scopes_json = ? WHERE user_id = ? AND id = ?')
-      .run(nextLabel, JSON.stringify(nextScopes), userId, tokenId);
+      .prepare(
+        `UPDATE mcp_tokens
+         SET label = ?, scopes_json = ?, allowed_folder_ids_json = ?, allowed_note_ids_json = ?
+         WHERE user_id = ? AND id = ?`,
+      )
+      .run(
+        nextLabel,
+        JSON.stringify(nextScopes),
+        nextAllowedFolderIds === null ? null : JSON.stringify(nextAllowedFolderIds),
+        nextAllowedNoteIds === null ? null : JSON.stringify(nextAllowedNoteIds),
+        userId,
+        tokenId,
+      );
 
     return {
       ...existing,
       label: nextLabel,
       scopes: nextScopes,
+      allowedFolderIds: nextAllowedFolderIds,
+      allowedNoteIds: nextAllowedNoteIds,
     };
   }
 

@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import type { Request, Response } from 'express';
 import { hashApiToken } from './auth';
-import type { McpFolderSnapshot, McpNoteSnapshot, VaultStore } from './store';
+import type { McpFolderSnapshot, McpNoteSnapshot, StoredMcpToken, VaultStore } from './store';
 import type {
   ConceptDiagram,
   DiagramEdge,
@@ -368,18 +368,43 @@ function findMatchingNote(
   return {};
 }
 
+function isTokenScoped(token: Pick<StoredMcpToken, 'allowedFolderIds' | 'allowedNoteIds'>): boolean {
+  return Array.isArray(token.allowedFolderIds) || Array.isArray(token.allowedNoteIds);
+}
+
+function isFolderLinkedToToken(
+  folderId: string,
+  token: Pick<StoredMcpToken, 'allowedFolderIds' | 'allowedNoteIds'>,
+): boolean {
+  if (!isTokenScoped(token)) return true;
+  return Boolean(token.allowedFolderIds?.includes(folderId));
+}
+
+function isNoteLinkedToToken(
+  note: McpNoteSnapshot,
+  token: Pick<StoredMcpToken, 'allowedFolderIds' | 'allowedNoteIds'>,
+): boolean {
+  if (!isTokenScoped(token)) return true;
+  if (token.allowedNoteIds?.includes(note.id)) return true;
+  const folderKey = note.folderId || '__root__';
+  return Boolean(token.allowedFolderIds?.includes(folderKey));
+}
+
 function resolveTargetFolder(
   folders: McpFolderSnapshot[],
   visibleNotes: McpNoteSnapshot[],
   folderIdArg: string,
   folderArg: string,
+  tokenRecord: Pick<StoredMcpToken, 'allowedFolderIds' | 'allowedNoteIds'>,
 ): { folder?: McpFolderSnapshot; error?: string } {
-  const sharedFolders = folders.filter((f) => f.permission !== 'none');
+  const sharedFolders = folders.filter(
+    (f) => f.permission !== 'none' && isFolderLinkedToToken(f.id, tokenRecord),
+  );
 
   if (folderIdArg) {
     const match = sharedFolders.find((f) => f.id === folderIdArg);
     if (!match) {
-      return { error: `Folder ID "${folderIdArg}" is not shared with MCP.` };
+      return { error: `Folder ID "${folderIdArg}" is not shared or not linked to this MCP token.` };
     }
     if (match.permission !== 'readwrite') {
       return { error: `Folder "${match.folderPath}" is Read Only in MCP permissions.` };
@@ -397,7 +422,7 @@ function resolveTargetFolder(
     });
     if (normalizedMatches.length === 0) {
       return {
-        error: `Folder "${folderArg}" is not shared in MCP Connect.`,
+        error: `Folder "${folderArg}" is not shared or not linked to this MCP token.`,
       };
     }
     if (normalizedMatches.length > 1) {
@@ -414,7 +439,7 @@ function resolveTargetFolder(
     return { folder: match };
   }
 
-  // No explicit folder specified: prefer a single Read & Write folder
+  // No explicit folder specified: prefer a single Read & Write folder linked to this token
   const writableFolders = sharedFolders.filter((f) => f.permission === 'readwrite');
   if (writableFolders.length === 1) {
     return { folder: writableFolders[0] };
@@ -427,8 +452,8 @@ function resolveTargetFolder(
     };
   }
 
-  // Fallback for vaults that synced notes without folder snapshots
-  if (folders.length === 0) {
+  // Fallback only for unrestricted tokens syncing notes without folder snapshots
+  if (folders.length === 0 && !isTokenScoped(tokenRecord)) {
     const writableNotes = visibleNotes.filter((n) => normalizeNotePermission(n) === 'readwrite');
     if (writableNotes.length > 0) {
       return {
@@ -445,8 +470,9 @@ function resolveTargetFolder(
   }
 
   return {
-    error:
-      'No Read & Write folder is enabled in MCP Connect. Set at least one folder to Read & Write before creating notes.',
+    error: isTokenScoped(tokenRecord)
+      ? 'This MCP token is not linked to any Read & Write folder. Link a Read & Write folder in MCP Connect -> Edit Token first.'
+      : 'No Read & Write folder is enabled in MCP Connect. Set at least one folder to Read & Write before creating notes.',
   };
 }
 
@@ -614,10 +640,10 @@ export function createMcpRouterHandlers(store: VaultStore) {
 
     const visibleNotes = store
       .getMcpNotes(record.userId)
-      .filter((n) => normalizeNotePermission(n) !== 'none');
+      .filter((n) => normalizeNotePermission(n) !== 'none' && isNoteLinkedToToken(n, record));
     const visibleFolders = store
       .getMcpFolders(record.userId)
-      .filter((f) => f.permission !== 'none');
+      .filter((f) => f.permission !== 'none' && isFolderLinkedToToken(f.id, record));
 
     res.json({
       name: 'opennote-mcp',
@@ -625,6 +651,8 @@ export function createMcpRouterHandlers(store: VaultStore) {
       protocolVersion: '2025-03-26',
       transport: 'streamable-http',
       scopes: record.scopes,
+      allowedFolderIds: record.allowedFolderIds,
+      allowedNoteIds: record.allowedNoteIds,
       tools: getToolsForScopes(record.scopes).map((t) => t.name),
       sharedNotesCount: record.scopes.read ? visibleNotes.length : 0,
       sharedFoldersCount: record.scopes.read ? visibleFolders.length : 0,
@@ -675,9 +703,13 @@ export function createMcpRouterHandlers(store: VaultStore) {
 
     const scopes = tokenRecord.scopes;
     const allNotes = store.getMcpNotes(tokenRecord.userId);
-    const visibleNotes = allNotes.filter((n) => normalizeNotePermission(n) !== 'none');
+    const visibleNotes = allNotes.filter(
+      (n) => normalizeNotePermission(n) !== 'none' && isNoteLinkedToToken(n, tokenRecord),
+    );
     const allFolders = store.getMcpFolders(tokenRecord.userId);
-    const visibleFolders = allFolders.filter((f) => f.permission !== 'none');
+    const visibleFolders = allFolders.filter(
+      (f) => f.permission !== 'none' && isFolderLinkedToToken(f.id, tokenRecord),
+    );
 
     switch (rpc.method) {
       case 'initialize': {
@@ -962,7 +994,13 @@ export function createMcpRouterHandlers(store: VaultStore) {
           const folderArg = typeof args.folder === 'string' ? args.folder.trim() : '';
           const tags = sanitizeTags(args.tags);
 
-          const resolved = resolveTargetFolder(allFolders, visibleNotes, folderIdArg, folderArg);
+          const resolved = resolveTargetFolder(
+            allFolders,
+            visibleNotes,
+            folderIdArg,
+            folderArg,
+            tokenRecord,
+          );
           if (!resolved.folder) {
             return toolError(res, id, resolved.error || 'Target folder is not writable.');
           }
@@ -1309,7 +1347,13 @@ export function createMcpRouterHandlers(store: VaultStore) {
             if (!createIfMissing) {
               return toolError(res, id, 'Target note not found and createNoteIfMissing is false.');
             }
-            const resolved = resolveTargetFolder(allFolders, visibleNotes, folderIdArg, folderArg);
+            const resolved = resolveTargetFolder(
+              allFolders,
+              visibleNotes,
+              folderIdArg,
+              folderArg,
+              tokenRecord,
+            );
             if (!resolved.folder) {
               return toolError(
                 res,
