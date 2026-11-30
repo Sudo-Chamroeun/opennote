@@ -115,6 +115,39 @@ export function hashApiToken(rawToken: string): string {
   return crypto.createHash('sha256').update(rawToken).digest('hex');
 }
 
+function getMcpTokenEncryptionKey(): Buffer {
+  return crypto.createHash('sha256').update(`mcp-vault:${getSecret()}`).digest();
+}
+
+export function encryptMcpToken(rawToken: string): string {
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', getMcpTokenEncryptionKey(), iv);
+  const encrypted = Buffer.concat([cipher.update(rawToken, 'utf8'), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return `${iv.toString('base64url')}.${tag.toString('base64url')}.${encrypted.toString('base64url')}`;
+}
+
+export function decryptMcpToken(sealed: string): string | null {
+  try {
+    const parts = sealed.split('.');
+    if (parts.length !== 3) return null;
+    const [ivB64, tagB64, ctB64] = parts;
+    const decipher = crypto.createDecipheriv(
+      'aes-256-gcm',
+      getMcpTokenEncryptionKey(),
+      Buffer.from(ivB64, 'base64url'),
+    );
+    decipher.setAuthTag(Buffer.from(tagB64, 'base64url'));
+    const plain = Buffer.concat([
+      decipher.update(Buffer.from(ctB64, 'base64url')),
+      decipher.final(),
+    ]);
+    return plain.toString('utf8');
+  } catch {
+    return null;
+  }
+}
+
 export interface AuthenticatedRequest extends Request {
   userId?: string;
   userEmail?: string;

@@ -63,6 +63,7 @@ export interface StoredMcpToken {
   label: string;
   prefix: string;
   tokenHash: string;
+  tokenEncrypted?: string | null;
   scopes: McpTokenScopes;
   allowedFolderIds: string[] | null;
   allowedNoteIds: string[] | null;
@@ -201,6 +202,7 @@ export class VaultStore {
         label TEXT NOT NULL,
         prefix TEXT NOT NULL,
         token_hash TEXT NOT NULL UNIQUE,
+        token_encrypted TEXT,
         scopes_json TEXT NOT NULL DEFAULT '{"read":true,"write":true,"diagrams":true}',
         allowed_folder_ids_json TEXT,
         allowed_note_ids_json TEXT,
@@ -282,6 +284,7 @@ export class VaultStore {
     const safeAlters = [
       'ALTER TABLE users ADD COLUMN has_password INTEGER NOT NULL DEFAULT 1;',
       `ALTER TABLE mcp_tokens ADD COLUMN scopes_json TEXT NOT NULL DEFAULT '{"read":true,"write":true,"diagrams":true}';`,
+      'ALTER TABLE mcp_tokens ADD COLUMN token_encrypted TEXT;',
       'ALTER TABLE mcp_tokens ADD COLUMN allowed_folder_ids_json TEXT;',
       'ALTER TABLE mcp_tokens ADD COLUMN allowed_note_ids_json TEXT;',
       'ALTER TABLE mcp_notes ADD COLUMN folder_id TEXT;',
@@ -561,6 +564,7 @@ export class VaultStore {
       label: String(row.label),
       prefix: String(row.prefix),
       tokenHash: String(row.token_hash),
+      tokenEncrypted: row.token_encrypted ? String(row.token_encrypted) : null,
       scopes: normalizeMcpTokenScopes(parsedScopes),
       allowedFolderIds: parsedFolderIds,
       allowedNoteIds: parsedNoteIds,
@@ -578,6 +582,7 @@ export class VaultStore {
     accessScope?: {
       allowedFolderIds?: string[] | null;
       allowedNoteIds?: string[] | null;
+      tokenEncrypted?: string | null;
     },
   ): StoredMcpToken {
     const now = Date.now();
@@ -586,10 +591,11 @@ export class VaultStore {
     const cleanScopes = normalizeMcpTokenScopes(scopes);
     const allowedFolderIds = normalizeMcpTokenIdList(accessScope?.allowedFolderIds);
     const allowedNoteIds = normalizeMcpTokenIdList(accessScope?.allowedNoteIds);
+    const tokenEncrypted = accessScope?.tokenEncrypted ?? null;
     this.db
       .prepare(
-        `INSERT INTO mcp_tokens (id, user_id, label, prefix, token_hash, scopes_json, allowed_folder_ids_json, allowed_note_ids_json, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO mcp_tokens (id, user_id, label, prefix, token_hash, token_encrypted, scopes_json, allowed_folder_ids_json, allowed_note_ids_json, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         id,
@@ -597,6 +603,7 @@ export class VaultStore {
         cleanLabel,
         prefix,
         tokenHash,
+        tokenEncrypted,
         JSON.stringify(cleanScopes),
         allowedFolderIds === null ? null : JSON.stringify(allowedFolderIds),
         allowedNoteIds === null ? null : JSON.stringify(allowedNoteIds),
@@ -609,6 +616,7 @@ export class VaultStore {
       label: cleanLabel,
       prefix,
       tokenHash,
+      tokenEncrypted,
       scopes: cleanScopes,
       allowedFolderIds,
       allowedNoteIds,

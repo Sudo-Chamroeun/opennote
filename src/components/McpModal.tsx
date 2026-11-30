@@ -4,6 +4,8 @@ import {
   ChevronDown,
   ChevronRight,
   Copy,
+  Eye,
+  EyeOff,
   KeyRound,
   Link2,
   Pencil,
@@ -358,6 +360,8 @@ export const McpModal: React.FC<McpModalProps> = ({
   const [newAllowedNoteIds, setNewAllowedNoteIds] = useState<string[]>([]);
   const [selectedClient, setSelectedClient] = useState<McpClientId>('antigravity');
   const [newlyCreatedToken, setNewlyCreatedToken] = useState<string | null>(null);
+  const [selectedTokenId, setSelectedTokenId] = useState<string | null>(null);
+  const [revealedTokenIds, setRevealedTokenIds] = useState<Record<string, boolean>>({});
   const [copied, setCopied] = useState<string | null>(null);
   const [testResult, setTestResult] = useState<string | null>(null);
   const [testing, setTesting] = useState(false);
@@ -371,6 +375,7 @@ export const McpModal: React.FC<McpModalProps> = ({
   const [savingToken, setSavingToken] = useState(false);
   const [tokenEditError, setTokenEditError] = useState<string | null>(null);
   const [filterQuery, setFilterQuery] = useState('');
+  const [section2ViewFilter, setSection2ViewFilter] = useState<'all' | 'shared' | 'off'>('all');
   const [collapsedFolderIds, setCollapsedFolderIds] = useState<Record<string, boolean>>({});
 
   const origin =
@@ -382,6 +387,19 @@ export const McpModal: React.FC<McpModalProps> = ({
     [activeNotes],
   );
   const sharedCount = sharedNotes.length;
+  const sharedReadOnlyCount = useMemo(
+    () => sharedNotes.filter((n) => getEffectiveNoteMcpPermission(n) === 'read').length,
+    [sharedNotes],
+  );
+  const sharedReadWriteCount = useMemo(
+    () => sharedNotes.filter((n) => getEffectiveNoteMcpPermission(n) === 'readwrite').length,
+    [sharedNotes],
+  );
+  const sharedDiagramCount = useMemo(
+    () => sharedNotes.filter((n) => getEffectiveNoteAllowDiagrams(n)).length,
+    [sharedNotes],
+  );
+  const offCount = Math.max(0, activeNotes.length - sharedCount);
   const folderTree = useMemo(
     () => buildFolderTree(activeFolders, activeNotes),
     [activeFolders, activeNotes],
@@ -396,7 +414,14 @@ export const McpModal: React.FC<McpModalProps> = ({
       headers: { Authorization: `Bearer ${session.token}` },
     })
       .then((res) => (res.ok ? res.json() : { tokens: [] }))
-      .then((data) => setTokens(data.tokens ?? []))
+      .then((data) => {
+        const fetched = (data.tokens ?? []) as McpTokenInfo[];
+        setTokens(fetched);
+        setSelectedTokenId((prev) => {
+          if (prev && fetched.some((t) => t.id === prev && t.token)) return prev;
+          return fetched.find((t) => Boolean(t.token))?.id ?? fetched[0]?.id ?? null;
+        });
+      })
       .catch(() => {});
   }, [isOpen, session]);
 
@@ -459,7 +484,12 @@ export const McpModal: React.FC<McpModalProps> = ({
     if (res.ok) {
       const data = await res.json();
       setNewlyCreatedToken(data.token);
-      setTokens((prev) => [data.info, ...prev]);
+      const createdInfo: McpTokenInfo = {
+        ...(data.info ?? {}),
+        token: data.info?.token ?? data.token,
+      };
+      setTokens((prev) => [createdInfo, ...prev]);
+      setSelectedTokenId(createdInfo.id);
       setNewLinkMode('all');
       setNewAllowedFolderIds([]);
       setNewAllowedNoteIds([]);
@@ -509,6 +539,9 @@ export const McpModal: React.FC<McpModalProps> = ({
       setTokens((prev) => prev.filter((t) => t.id !== id));
       if (editingTokenId === id) {
         setEditingTokenId(null);
+      }
+      if (selectedTokenId === id) {
+        setSelectedTokenId(null);
       }
     }
   };
@@ -591,11 +624,15 @@ export const McpModal: React.FC<McpModalProps> = ({
     }
   };
 
+  const selectedTokenObj =
+    tokens.find((t) => t.id === selectedTokenId) ?? tokens.find((t) => Boolean(t.token)) ?? null;
+  const activeTokenSecret = selectedTokenObj?.token || newlyCreatedToken || null;
+
   const handleTestConnection = async () => {
-    const tokenToTest = newlyCreatedToken;
+    const tokenToTest = activeTokenSecret;
     if (!tokenToTest) {
       setTestResult(
-        'Generate a new MCP token above first so the browser can run a live JSON-RPC check.',
+        'Generate an MCP token above first (or select a saved token) to run a live JSON-RPC check.',
       );
       return;
     }
@@ -614,7 +651,8 @@ export const McpModal: React.FC<McpModalProps> = ({
       const data = await res.json();
       if (data.result?.tools) {
         const names = (data.result.tools as Array<{ name: string }>).map((t) => t.name).join(', ');
-        setTestResult(`MCP endpoint ready · Permitted tools: ${names || 'none'}`);
+        const tokenLabel = selectedTokenObj ? ` (${selectedTokenObj.label})` : '';
+        setTestResult(`MCP endpoint ready${tokenLabel} · Permitted tools: ${names || 'none'}`);
       } else {
         setTestResult(data.error?.message || 'Unexpected MCP response');
       }
@@ -635,7 +673,7 @@ export const McpModal: React.FC<McpModalProps> = ({
     }
   };
 
-  const tokenDisplay = newlyCreatedToken || '<YOUR_MCP_TOKEN>';
+  const tokenDisplay = activeTokenSecret || '<YOUR_MCP_TOKEN>';
   const activePreset = MCP_PRESETS.find((p) => p.id === selectedClient) ?? MCP_PRESETS[0];
   const generatedConfig = activePreset.buildConfig(origin, tokenDisplay);
 
@@ -647,17 +685,55 @@ export const McpModal: React.FC<McpModalProps> = ({
 
   const normalizedFilter = filterQuery.trim().toLowerCase();
 
+  const noteMatchesViewFilter = (n: NoteItem): boolean => {
+    const perm = getEffectiveNoteMcpPermission(n);
+    if (section2ViewFilter === 'shared') return perm !== 'none';
+    if (section2ViewFilter === 'off') return perm === 'none';
+    return true;
+  };
+
   const matchesTreeNode = (node: FolderTreeNode): boolean => {
-    if (!normalizedFilter) return true;
-    if (node.folder.name.toLowerCase().includes(normalizedFilter)) return true;
-    if (node.notes.some((n) => (n.title || 'Untitled Note').toLowerCase().includes(normalizedFilter))) {
-      return true;
+    const stats = getFolderMcpStats(node);
+    const folderMatchesView =
+      section2ViewFilter === 'all' ||
+      (section2ViewFilter === 'shared' && stats.folderPermission !== 'none') ||
+      (section2ViewFilter === 'off' && stats.folderPermission === 'none');
+    const anyChildMatches = node.children.some(matchesTreeNode);
+    const anyNoteMatchesView = node.notes.some(noteMatchesViewFilter);
+
+    if (!folderMatchesView && !anyChildMatches && !anyNoteMatchesView) {
+      return false;
     }
-    return node.children.some(matchesTreeNode);
+
+    if (!normalizedFilter) return true;
+    const folderMatchesSearch = node.folder.name.toLowerCase().includes(normalizedFilter);
+    const noteMatchesSearchAndView = node.notes.some(
+      (n) =>
+        noteMatchesViewFilter(n) &&
+        (n.title || 'Untitled Note').toLowerCase().includes(normalizedFilter),
+    );
+    if (folderMatchesSearch && (folderMatchesView || anyNoteMatchesView)) return true;
+    if (noteMatchesSearchAndView) return true;
+    return anyChildMatches;
   };
 
   const toggleFolderCollapsed = (id: string) => {
     setCollapsedFolderIds((prev) => ({ ...prev, [id]: !prev[id] }));
+  };
+
+  const allCollapsibleFolderIds = [
+    ...activeFolders.map((f) => f.id),
+    ...(folderTree.rootNotes.length > 0 ? ['__root__'] : []),
+  ];
+  const areAnyFoldersExpanded = allCollapsibleFolderIds.some((id) => !collapsedFolderIds[id]);
+  const toggleExpandCollapseAll = () => {
+    if (areAnyFoldersExpanded) {
+      const next: Record<string, boolean> = {};
+      for (const id of allCollapsibleFolderIds) next[id] = true;
+      setCollapsedFolderIds(next);
+    } else {
+      setCollapsedFolderIds({});
+    }
   };
 
   const formatPermissionChip = (perm: McpAccessLevel, allowDiagrams: boolean) => {
@@ -928,18 +1004,37 @@ export const McpModal: React.FC<McpModalProps> = ({
     );
   };
 
+  const getRowAccentClass = (perm: McpAccessLevel, isFolder: boolean) => {
+    if (perm === 'readwrite') {
+      return isFolder
+        ? 'border-l-4 border-l-emerald-500 bg-emerald-50/45 dark:bg-emerald-950/20 hover:bg-emerald-50/75 dark:hover:bg-emerald-950/35'
+        : 'border-l-4 border-l-emerald-500/80 bg-emerald-50/25 dark:bg-emerald-950/10 hover:bg-emerald-50/50 dark:hover:bg-emerald-950/25';
+    }
+    if (perm === 'read') {
+      return isFolder
+        ? 'border-l-4 border-l-sky-500 bg-sky-50/45 dark:bg-sky-950/20 hover:bg-sky-50/75 dark:hover:bg-sky-950/35'
+        : 'border-l-4 border-l-sky-500/80 bg-sky-50/25 dark:bg-sky-950/10 hover:bg-sky-50/50 dark:hover:bg-sky-950/25';
+    }
+    return isFolder
+      ? 'border-l-4 border-l-transparent bg-slate-50/80 dark:bg-slate-800/35 hover:bg-slate-100/80 dark:hover:bg-slate-800/60'
+      : 'border-l-4 border-l-transparent hover:bg-slate-50 dark:hover:bg-slate-800/30';
+  };
+
   const renderFolderBranch = (node: FolderTreeNode, depth = 0): React.ReactNode => {
     if (!matchesTreeNode(node)) return null;
     const stats = getFolderMcpStats(node);
-    const isCollapsed = normalizedFilter ? false : Boolean(collapsedFolderIds[node.folder.id]);
+    const isCollapsed =
+      normalizedFilter || section2ViewFilter !== 'all'
+        ? false
+        : Boolean(collapsedFolderIds[node.folder.id]);
     const colorMeta = FOLDER_COLORS[node.folder.color ?? 'indigo'] ?? FOLDER_COLORS.indigo;
     const folderMatches =
       !normalizedFilter || node.folder.name.toLowerCase().includes(normalizedFilter);
-    const visibleNotes = folderMatches
-      ? node.notes
-      : node.notes.filter((n) =>
-          (n.title || 'Untitled Note').toLowerCase().includes(normalizedFilter),
-        );
+    const visibleNotes = node.notes.filter(
+      (n) =>
+        noteMatchesViewFilter(n) &&
+        (folderMatches || (n.title || 'Untitled Note').toLowerCase().includes(normalizedFilter)),
+    );
     const linkedFolderTokens =
       stats.folderPermission !== 'none'
         ? tokens.filter((t) => doesMcpTokenAccessFolder(t, node.folder.id))
@@ -951,7 +1046,7 @@ export const McpModal: React.FC<McpModalProps> = ({
     return (
       <div key={node.folder.id}>
         <div
-          className={`flex flex-wrap items-center justify-between gap-2 pr-3 py-2 bg-slate-50/80 dark:bg-slate-800/35 hover:bg-slate-100/80 dark:hover:bg-slate-800/60 ${folderIndentClass}`}
+          className={`flex flex-wrap items-center justify-between gap-2 pr-3 py-2 transition-colors ${folderIndentClass} ${getRowAccentClass(stats.folderPermission, true)}`}
         >
           <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
             <button
@@ -1022,7 +1117,7 @@ export const McpModal: React.FC<McpModalProps> = ({
               return (
                 <div
                   key={n.id}
-                  className={`flex flex-wrap items-center justify-between gap-2 pr-3 py-1.5 text-xs hover:bg-slate-50 dark:hover:bg-slate-800/30 ${noteIndentClass}`}
+                  className={`flex flex-wrap items-center justify-between gap-2 pr-3 py-1.5 text-xs transition-colors ${noteIndentClass} ${getRowAccentClass(perm, false)}`}
                 >
                   <span className="inline-flex items-center gap-2 min-w-0 flex-wrap text-slate-700 dark:text-slate-200">
                     <VaultIcon
@@ -1070,8 +1165,9 @@ export const McpModal: React.FC<McpModalProps> = ({
 
   const visibleRootNotes = folderTree.rootNotes.filter(
     (n) =>
-      !normalizedFilter ||
-      (n.title || 'Untitled Note').toLowerCase().includes(normalizedFilter),
+      noteMatchesViewFilter(n) &&
+      (!normalizedFilter ||
+        (n.title || 'Untitled Note').toLowerCase().includes(normalizedFilter)),
   );
   const rootNoteIds = folderTree.rootNotes.map((n) => n.id);
   const rootReadWriteCount = folderTree.rootNotes.filter(
@@ -1235,7 +1331,7 @@ export const McpModal: React.FC<McpModalProps> = ({
                 {newlyCreatedToken && (
                   <div className="p-3 rounded-lg border border-emerald-200 dark:border-emerald-900 bg-emerald-50 dark:bg-emerald-950/40 space-y-1.5">
                     <div className="text-xs font-medium text-emerald-800 dark:text-emerald-200">
-                      Copy your token now (shown once):
+                      New token ready — saved securely so you can reveal, copy, or reuse it anytime:
                     </div>
                     <div className="flex items-center gap-2">
                       <code className="flex-1 px-2 py-1 rounded bg-white dark:bg-slate-950 text-xs font-mono text-slate-800 dark:text-slate-100 overflow-x-auto">
@@ -1244,7 +1340,7 @@ export const McpModal: React.FC<McpModalProps> = ({
                       <button
                         type="button"
                         onClick={() => copyText(newlyCreatedToken, 'token')}
-                        aria-label="Copy MCP token"
+                        aria-label="Copy new MCP token"
                         className="px-2.5 py-1 rounded bg-emerald-600 text-white text-xs font-medium inline-flex items-center gap-1 whitespace-nowrap shrink-0"
                       >
                         {copied === 'token' ? (
@@ -1266,6 +1362,8 @@ export const McpModal: React.FC<McpModalProps> = ({
                       const scoped = isMcpTokenScoped(t);
                       const linkSummary = formatMcpTokenLinkSummary(t, activeFolders, activeNotes);
                       const noLinkedItems = scoped && linkSummary === 'No folders or notes linked';
+                      const isRevealed = Boolean(revealedTokenIds[t.id]);
+                      const isSelectedForConfig = selectedTokenObj?.id === t.id;
                       return (
                         <div key={t.id} className="text-xs">
                           {isEditing ? (
@@ -1423,96 +1521,174 @@ export const McpModal: React.FC<McpModalProps> = ({
                               )}
                             </form>
                           ) : (
-                            <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2">
-                              <div className="min-w-0 space-y-0.5">
-                                <div className="flex items-center flex-wrap gap-1">
-                                  <span className="font-medium text-slate-800 dark:text-slate-100 truncate">
-                                    {t.label}
-                                  </span>
-                                  <span className="mx-1 text-slate-400">·</span>
-                                  <code className="text-slate-500 font-mono">{t.prefix}...</code>
+                            <div className="px-3 py-2.5 space-y-2">
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <div className="min-w-0 space-y-0.5">
+                                  <div className="flex items-center flex-wrap gap-1.5">
+                                    <span className="font-medium text-slate-800 dark:text-slate-100 truncate">
+                                      {t.label}
+                                    </span>
+                                    <span className="text-slate-400">·</span>
+                                    <code className="text-slate-500 font-mono">{t.prefix}...</code>
+                                    {t.token && (
+                                      <button
+                                        type="button"
+                                        onClick={() => setSelectedTokenId(t.id)}
+                                        aria-pressed={isSelectedForConfig}
+                                        aria-label={`Use token ${t.label} in client config`}
+                                        className={`px-1.5 py-0.5 rounded border text-[10px] font-medium whitespace-nowrap ${
+                                          isSelectedForConfig
+                                            ? 'border-indigo-500 bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300'
+                                            : 'border-slate-200 dark:border-slate-700 text-slate-500 dark:text-slate-400 hover:text-indigo-600 dark:hover:text-indigo-300'
+                                        }`}
+                                      >
+                                        {isSelectedForConfig ? 'Active in Config' : 'Use in Config'}
+                                      </button>
+                                    )}
+                                  </div>
+                                  <div
+                                    className={`flex items-center gap-1 text-[11px] ${
+                                      noLinkedItems
+                                        ? 'text-amber-600 dark:text-amber-400 font-medium'
+                                        : scoped
+                                          ? 'text-indigo-600 dark:text-indigo-300 font-medium'
+                                          : 'text-slate-500 dark:text-slate-400'
+                                    }`}
+                                  >
+                                    <Link2 className="w-3 h-3 shrink-0" />
+                                    <span className="truncate">{linkSummary}</span>
+                                  </div>
                                 </div>
-                                <div
-                                  className={`flex items-center gap-1 text-[11px] ${
-                                    noLinkedItems
-                                      ? 'text-amber-600 dark:text-amber-400 font-medium'
-                                      : scoped
-                                        ? 'text-indigo-600 dark:text-indigo-300 font-medium'
-                                        : 'text-slate-500 dark:text-slate-400'
-                                  }`}
-                                >
-                                  <Link2 className="w-3 h-3 shrink-0" />
-                                  <span className="truncate">{linkSummary}</span>
+
+                                <div className="flex items-center gap-1.5 shrink-0 flex-wrap">
+                                  <div
+                                    role="group"
+                                    aria-label={`Capability scopes for token ${t.label}`}
+                                    className="inline-flex items-center gap-1"
+                                  >
+                                    <button
+                                      type="button"
+                                      aria-pressed={scopes.read}
+                                      aria-label={`Toggle Read scope for token ${t.label}`}
+                                      onClick={() => void toggleTokenScope(t, 'read')}
+                                      className={`px-2 py-0.5 rounded border text-[11px] font-medium whitespace-nowrap ${
+                                        scopes.read
+                                          ? 'border-sky-600 bg-sky-600 text-white'
+                                          : 'border-slate-200 dark:border-slate-700 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200'
+                                      }`}
+                                    >
+                                      Read
+                                    </button>
+                                    <button
+                                      type="button"
+                                      aria-pressed={scopes.write}
+                                      aria-label={`Toggle Write scope for token ${t.label}`}
+                                      onClick={() => void toggleTokenScope(t, 'write')}
+                                      className={`px-2 py-0.5 rounded border text-[11px] font-medium whitespace-nowrap ${
+                                        scopes.write
+                                          ? 'border-emerald-600 bg-emerald-600 text-white'
+                                          : 'border-slate-200 dark:border-slate-700 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200'
+                                      }`}
+                                    >
+                                      Write
+                                    </button>
+                                    <button
+                                      type="button"
+                                      aria-pressed={scopes.write && scopes.diagrams}
+                                      aria-label={`Toggle Diagrams scope for token ${t.label}`}
+                                      onClick={() => void toggleTokenScope(t, 'diagrams')}
+                                      className={`px-2 py-0.5 rounded border text-[11px] font-medium whitespace-nowrap ${
+                                        scopes.write && scopes.diagrams
+                                          ? 'border-indigo-600 bg-indigo-600 text-white'
+                                          : 'border-slate-200 dark:border-slate-700 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200'
+                                      }`}
+                                    >
+                                      Diagrams
+                                    </button>
+                                  </div>
+
+                                  {t.token ? (
+                                    <>
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setRevealedTokenIds((prev) => ({
+                                            ...prev,
+                                            [t.id]: !prev[t.id],
+                                          }))
+                                        }
+                                        aria-label={
+                                          isRevealed
+                                            ? `Hide token ${t.label}`
+                                            : `Show token ${t.label}`
+                                        }
+                                        title={isRevealed ? 'Hide token' : 'Reveal token'}
+                                        className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 whitespace-nowrap"
+                                      >
+                                        {isRevealed ? (
+                                          <EyeOff className="w-3.5 h-3.5" />
+                                        ) : (
+                                          <Eye className="w-3.5 h-3.5" />
+                                        )}
+                                        <span className="text-[11px] font-medium">
+                                          {isRevealed ? 'Hide' : 'Show'}
+                                        </span>
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => copyText(t.token!, `tok-${t.id}`)}
+                                        aria-label={`Copy token ${t.label}`}
+                                        title="Copy token"
+                                        className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-slate-500 hover:text-emerald-600 dark:hover:text-emerald-400 hover:bg-slate-100 dark:hover:bg-slate-800 whitespace-nowrap"
+                                      >
+                                        {copied === `tok-${t.id}` ? (
+                                          <Check className="w-3.5 h-3.5 text-emerald-600" />
+                                        ) : (
+                                          <Copy className="w-3.5 h-3.5" />
+                                        )}
+                                        <span className="text-[11px] font-medium">
+                                          {copied === `tok-${t.id}` ? 'Copied' : 'Copy'}
+                                        </span>
+                                      </button>
+                                    </>
+                                  ) : (
+                                    <span
+                                      title="Legacy token created before encrypted vaulting — generate a new token if you need to copy it again"
+                                      className="text-[10px] text-slate-400 dark:text-slate-500"
+                                    >
+                                      Legacy key
+                                    </span>
+                                  )}
+
+                                  <button
+                                    type="button"
+                                    onClick={() => startEditingToken(t)}
+                                    aria-label={`Edit MCP token ${t.label}`}
+                                    title="Edit name, scopes & linked folders"
+                                    className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-slate-500 hover:text-indigo-600 dark:hover:text-indigo-400 hover:bg-slate-100 dark:hover:bg-slate-800 whitespace-nowrap"
+                                  >
+                                    <Pencil className="w-3 h-3" />
+                                    <span className="text-[11px] font-medium">Edit</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => revokeToken(t.id)}
+                                    aria-label={`Revoke MCP token ${t.label}`}
+                                    title="Revoke key"
+                                    className="p-1 text-slate-400 hover:text-rose-600 dark:hover:text-rose-400"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
                                 </div>
                               </div>
 
-                              <div className="flex items-center gap-1.5 shrink-0">
-                                <div
-                                  role="group"
-                                  aria-label={`Capability scopes for token ${t.label}`}
-                                  className="inline-flex items-center gap-1"
-                                >
-                                  <button
-                                    type="button"
-                                    aria-pressed={scopes.read}
-                                    aria-label={`Toggle Read scope for token ${t.label}`}
-                                    onClick={() => void toggleTokenScope(t, 'read')}
-                                    className={`px-2 py-0.5 rounded border text-[11px] font-medium whitespace-nowrap ${
-                                      scopes.read
-                                        ? 'border-sky-600 bg-sky-600 text-white'
-                                        : 'border-slate-200 dark:border-slate-700 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200'
-                                    }`}
-                                  >
-                                    Read
-                                  </button>
-                                  <button
-                                    type="button"
-                                    aria-pressed={scopes.write}
-                                    aria-label={`Toggle Write scope for token ${t.label}`}
-                                    onClick={() => void toggleTokenScope(t, 'write')}
-                                    className={`px-2 py-0.5 rounded border text-[11px] font-medium whitespace-nowrap ${
-                                      scopes.write
-                                        ? 'border-emerald-600 bg-emerald-600 text-white'
-                                        : 'border-slate-200 dark:border-slate-700 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200'
-                                    }`}
-                                  >
-                                    Write
-                                  </button>
-                                  <button
-                                    type="button"
-                                    aria-pressed={scopes.write && scopes.diagrams}
-                                    aria-label={`Toggle Diagrams scope for token ${t.label}`}
-                                    onClick={() => void toggleTokenScope(t, 'diagrams')}
-                                    className={`px-2 py-0.5 rounded border text-[11px] font-medium whitespace-nowrap ${
-                                      scopes.write && scopes.diagrams
-                                        ? 'border-indigo-600 bg-indigo-600 text-white'
-                                        : 'border-slate-200 dark:border-slate-700 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200'
-                                    }`}
-                                  >
-                                    Diagrams
-                                  </button>
+                              {isRevealed && t.token && (
+                                <div className="flex items-center gap-2 pt-1">
+                                  <code className="flex-1 px-2 py-1 rounded bg-slate-100 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-[11px] font-mono text-slate-800 dark:text-slate-100 overflow-x-auto select-all">
+                                    {t.token}
+                                  </code>
                                 </div>
-
-                                <button
-                                  type="button"
-                                  onClick={() => startEditingToken(t)}
-                                  aria-label={`Edit MCP token ${t.label}`}
-                                  title="Edit name, scopes & linked folders"
-                                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-slate-500 hover:text-indigo-600 dark:hover:text-indigo-400 hover:bg-slate-100 dark:hover:bg-slate-800 whitespace-nowrap"
-                                >
-                                  <Pencil className="w-3 h-3" />
-                                  <span className="text-[11px] font-medium">Edit</span>
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => revokeToken(t.id)}
-                                  aria-label={`Revoke MCP token ${t.label}`}
-                                  title="Revoke key"
-                                  className="p-1 text-slate-400 hover:text-rose-600 dark:hover:text-rose-400"
-                                >
-                                  <Trash2 className="w-3.5 h-3.5" />
-                                </button>
-                              </div>
+                              )}
                             </div>
                           )}
                         </div>
@@ -1525,39 +1701,53 @@ export const McpModal: React.FC<McpModalProps> = ({
           )}
 
           {/* 2. Folder & Per-File Permission Matrix */}
-          <div className="space-y-2.5">
+          <div className="space-y-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/40 dark:bg-slate-900/40 p-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <h3 className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+              <div className="flex flex-wrap items-center gap-2">
+                <h3 className="text-xs font-semibold text-slate-800 dark:text-slate-100">
                   {session
                     ? '2. Folder & File Access Permissions'
                     : 'Folder & File Access Permissions'}
                 </h3>
-                {!session && (
-                  <span className="text-[11px] text-slate-400 dark:text-slate-500 tabular-nums">
-                    {sharedCount} / {activeNotes.length} shared
+                <div className="inline-flex items-center gap-2 text-[11px] tabular-nums">
+                  <span className="text-sky-600 dark:text-sky-400 font-medium">
+                    {sharedReadOnlyCount} Read
                   </span>
-                )}
+                  <span className="text-slate-300 dark:text-slate-700">·</span>
+                  <span className="text-emerald-600 dark:text-emerald-400 font-medium">
+                    {sharedReadWriteCount} R&amp;W
+                  </span>
+                  {sharedDiagramCount > 0 && (
+                    <>
+                      <span className="text-slate-300 dark:text-slate-700">·</span>
+                      <span className="text-indigo-600 dark:text-indigo-400 font-medium">
+                        {sharedDiagramCount} Diagrams
+                      </span>
+                    </>
+                  )}
+                  <span className="text-slate-300 dark:text-slate-700">·</span>
+                  <span className="text-slate-500 dark:text-slate-400">{offCount} Off</span>
+                </div>
               </div>
               <div className="flex flex-wrap items-center gap-1.5">
                 <button
                   type="button"
                   onClick={() => applyAllPermission('read')}
-                  className="px-2 py-1 rounded-md border border-slate-200 dark:border-slate-700 text-[11px] font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 whitespace-nowrap"
+                  className="px-2 py-1 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-[11px] font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 whitespace-nowrap"
                 >
                   All Read-Only
                 </button>
                 <button
                   type="button"
                   onClick={() => applyAllPermission('readwrite')}
-                  className="px-2 py-1 rounded-md border border-slate-200 dark:border-slate-700 text-[11px] font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 whitespace-nowrap"
+                  className="px-2 py-1 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-[11px] font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 whitespace-nowrap"
                 >
                   All Read & Write
                 </button>
                 <button
                   type="button"
                   onClick={() => applyAllPermission('none')}
-                  className="px-2 py-1 rounded-md border border-slate-200 dark:border-slate-700 text-[11px] font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 whitespace-nowrap"
+                  className="px-2 py-1 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-[11px] font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 whitespace-nowrap"
                 >
                   Clear All
                 </button>
@@ -1566,7 +1756,7 @@ export const McpModal: React.FC<McpModalProps> = ({
                     type="button"
                     onClick={handleSyncBridge}
                     disabled={syncingBridge}
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 whitespace-nowrap"
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 whitespace-nowrap"
                   >
                     <RefreshCw className={`w-3.5 h-3.5 ${syncingBridge ? 'animate-spin' : ''}`} />
                     Sync MCP Bridge
@@ -1576,29 +1766,85 @@ export const McpModal: React.FC<McpModalProps> = ({
             </div>
 
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              Set folder-level access (Off, Read, Read &amp; Write) to let agents read specs, create
-              new notes, or build diagrams in a project folder, then lock individual files (like
-              PROJECT.md) to Read Only. Notes set to Off remain zero-knowledge encrypted.
+              Colored left borders highlight shared folders and files at a glance (blue = Read,
+              green = Read &amp; Write). Notes set to Off remain zero-knowledge encrypted.
             </p>
 
-            <div className="relative">
-              <Search className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400" />
-              <input
-                type="search"
-                aria-label="Filter MCP folders and notes"
-                value={filterQuery}
-                onChange={(e) => setFilterQuery(e.target.value)}
-                placeholder="Filter folders or notes..."
-                className="w-full pl-8 pr-3 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-indigo-500/40"
-              />
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="relative flex-1 min-w-[180px]">
+                <Search className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400" />
+                <input
+                  type="search"
+                  aria-label="Filter MCP folders and notes"
+                  value={filterQuery}
+                  onChange={(e) => setFilterQuery(e.target.value)}
+                  placeholder="Filter folders or notes..."
+                  className="w-full pl-8 pr-3 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-indigo-500/40"
+                />
+              </div>
+
+              <div
+                role="group"
+                aria-label="Filter permission rows by sharing status"
+                className="inline-flex rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 p-0.5 shrink-0"
+              >
+                <button
+                  type="button"
+                  aria-pressed={section2ViewFilter === 'all'}
+                  onClick={() => setSection2ViewFilter('all')}
+                  className={`px-2 py-1 text-[11px] rounded-md transition-colors whitespace-nowrap ${
+                    section2ViewFilter === 'all'
+                      ? 'bg-slate-800 dark:bg-slate-100 text-white dark:text-slate-900 font-semibold'
+                      : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+                  }`}
+                >
+                  All ({activeNotes.length})
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={section2ViewFilter === 'shared'}
+                  onClick={() => setSection2ViewFilter('shared')}
+                  className={`px-2 py-1 text-[11px] rounded-md transition-colors whitespace-nowrap ${
+                    section2ViewFilter === 'shared'
+                      ? 'bg-emerald-600 text-white font-semibold'
+                      : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+                  }`}
+                >
+                  Shared ({sharedCount})
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={section2ViewFilter === 'off'}
+                  onClick={() => setSection2ViewFilter('off')}
+                  className={`px-2 py-1 text-[11px] rounded-md transition-colors whitespace-nowrap ${
+                    section2ViewFilter === 'off'
+                      ? 'bg-slate-700 text-white font-semibold'
+                      : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+                  }`}
+                >
+                  Off ({offCount})
+                </button>
+              </div>
+
+              {allCollapsibleFolderIds.length > 0 && (
+                <button
+                  type="button"
+                  onClick={toggleExpandCollapseAll}
+                  className="px-2 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-[11px] font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 whitespace-nowrap shrink-0"
+                >
+                  {areAnyFoldersExpanded ? 'Collapse All' : 'Expand All'}
+                </button>
+              )}
             </div>
 
-            <div className="max-h-72 overflow-y-auto divide-y divide-slate-200 dark:divide-slate-800 rounded-lg border border-slate-200 dark:border-slate-800">
+            <div className="max-h-96 overflow-y-auto divide-y divide-slate-200 dark:divide-slate-800 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950">
               {folderTree.roots.map((rootNode) => renderFolderBranch(rootNode, 0))}
 
               {visibleRootNotes.length > 0 && (
                 <div>
-                  <div className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-2 bg-slate-50/80 dark:bg-slate-800/35 hover:bg-slate-100/80 dark:hover:bg-slate-800/60">
+                  <div
+                    className={`flex flex-wrap items-center justify-between gap-2 px-2.5 py-2 transition-colors ${getRowAccentClass(rootPermission, true)}`}
+                  >
                       <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
                         <button
                           type="button"
@@ -1651,7 +1897,7 @@ export const McpModal: React.FC<McpModalProps> = ({
                       />
                     </div>
 
-                    {!isRootCollapsed && (
+                    {(!isRootCollapsed || section2ViewFilter !== 'all') && (
                       <div className="divide-y divide-slate-100 dark:divide-slate-800/70">
                         {visibleRootNotes.map((n) => {
                           const noteColorMeta = n.color ? FOLDER_COLORS[n.color] : null;
@@ -1663,7 +1909,7 @@ export const McpModal: React.FC<McpModalProps> = ({
                           return (
                             <div
                               key={n.id}
-                              className="flex flex-wrap items-center justify-between gap-2 pl-8 pr-3 py-1.5 text-xs hover:bg-slate-50 dark:hover:bg-slate-800/30"
+                              className={`flex flex-wrap items-center justify-between gap-2 pl-8 pr-3 py-1.5 text-xs transition-colors ${getRowAccentClass(perm, false)}`}
                             >
                               <span className="inline-flex items-center gap-2 min-w-0 flex-wrap text-slate-700 dark:text-slate-200">
                                 <VaultIcon
@@ -1707,10 +1953,18 @@ export const McpModal: React.FC<McpModalProps> = ({
                 </div>
               )}
 
-              {activeNotes.length === 0 && activeFolders.length === 0 && (
+              {activeNotes.length === 0 && activeFolders.length === 0 ? (
                 <div className="px-3 py-4 text-xs text-center text-slate-400">
                   No notes or folders yet.
                 </div>
+              ) : (
+                section2ViewFilter === 'shared' &&
+                sharedCount === 0 &&
+                !activeFolders.some((f) => f.mcpPermission && f.mcpPermission !== 'none') && (
+                  <div className="px-3 py-4 text-xs text-center text-slate-400">
+                    Nothing is shared with MCP yet. Switch to All to enable folders or notes.
+                  </div>
+                )
               )}
             </div>
           </div>
@@ -1721,7 +1975,23 @@ export const McpModal: React.FC<McpModalProps> = ({
               <h3 className="text-xs font-semibold text-slate-700 dark:text-slate-200">
                 {session ? '3. Choose Coding Agent Client' : 'Supported Coding Agent Clients'}
               </h3>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                {session && tokens.some((t) => Boolean(t.token)) && (
+                  <select
+                    aria-label="Active MCP token for configuration"
+                    value={selectedTokenObj?.id ?? ''}
+                    onChange={(e) => setSelectedTokenId(e.target.value)}
+                    className="px-2 py-1 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs text-slate-700 dark:text-slate-200 max-w-[200px]"
+                  >
+                    {tokens
+                      .filter((t) => Boolean(t.token))
+                      .map((t) => (
+                        <option key={t.id} value={t.id}>
+                          Token: {t.label}
+                        </option>
+                      ))}
+                  </select>
+                )}
                 {session && (
                   <button
                     type="button"

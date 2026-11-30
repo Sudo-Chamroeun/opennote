@@ -4,6 +4,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import express from 'express';
 import {
+  decryptMcpToken,
+  encryptMcpToken,
   hashApiToken,
   hashPassword,
   requireAdmin,
@@ -384,6 +386,7 @@ async function startServer() {
       id: t.id,
       label: t.label,
       prefix: t.prefix,
+      token: t.tokenEncrypted ? decryptMcpToken(t.tokenEncrypted) ?? undefined : undefined,
       scopes: t.scopes,
       allowedFolderIds: t.allowedFolderIds,
       allowedNoteIds: t.allowedNoteIds,
@@ -414,7 +417,11 @@ async function startServer() {
       prefix,
       hashApiToken(rawToken),
       rawScopes,
-      { allowedFolderIds, allowedNoteIds },
+      {
+        allowedFolderIds,
+        allowedNoteIds,
+        tokenEncrypted: encryptMcpToken(rawToken),
+      },
     );
     res.status(201).json({
       token: rawToken,
@@ -422,6 +429,7 @@ async function startServer() {
         id: record.id,
         label: record.label,
         prefix: record.prefix,
+        token: rawToken,
         scopes: record.scopes,
         allowedFolderIds: record.allowedFolderIds,
         allowedNoteIds: record.allowedNoteIds,
@@ -470,6 +478,9 @@ async function startServer() {
         id: updated.id,
         label: updated.label,
         prefix: updated.prefix,
+        token: updated.tokenEncrypted
+          ? decryptMcpToken(updated.tokenEncrypted) ?? undefined
+          : undefined,
         scopes: updated.scopes,
         allowedFolderIds: updated.allowedFolderIds,
         allowedNoteIds: updated.allowedNoteIds,

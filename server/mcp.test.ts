@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import type { Request, Response } from 'express';
 import { VaultStore } from './store';
-import { hashApiToken } from './auth';
+import { decryptMcpToken, encryptMcpToken, hashApiToken } from './auth';
 import { createMcpRouterHandlers } from './mcp';
 
 function createMockRes() {
@@ -550,6 +550,23 @@ test('MCP router isolates multiple tokens by linked folders and individual notes
     aAllFolders.map((f) => f.name).sort(),
     ['Project A', 'Project B'],
   );
+
+  // Encrypted token storage persists raw secret securely across listing and updates
+  const sealed = encryptMcpToken(tokenA);
+  assert.notEqual(sealed, tokenA);
+  assert.equal(decryptMcpToken(sealed), tokenA);
+  const tokenPersisted = store.createMcpToken(
+    user.id,
+    'Persistent Key',
+    tokenA.slice(0, 10),
+    hashApiToken(`${tokenA}_persisted`),
+    { read: true, write: false, diagrams: false },
+    { tokenEncrypted: encryptMcpToken(`${tokenA}_persisted`) },
+  );
+  const listed = store.listMcpTokens(user.id).find((t) => t.id === tokenPersisted.id);
+  assert.ok(listed?.tokenEncrypted);
+  assert.equal(decryptMcpToken(listed!.tokenEncrypted!), `${tokenA}_persisted`);
 });
+
 
 
