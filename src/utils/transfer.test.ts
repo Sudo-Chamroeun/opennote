@@ -13,9 +13,9 @@ import {
 const now = 1_700_000_000_000;
 
 const folders: FolderItem[] = [
-  { id: 'f_work', name: 'Work', parentId: null, color: 'emerald', createdAt: now, updatedAt: now, version: 2 },
-  { id: 'f_api', name: 'API Specs', parentId: 'f_work', color: 'sky', createdAt: now, updatedAt: now, version: 1 },
-  { id: 'f_other', name: 'Personal', parentId: null, color: 'rose', createdAt: now, updatedAt: now, version: 1 },
+  { id: 'f_work', name: 'Work', parentId: null, color: 'emerald', icon: 'gaia', createdAt: now, updatedAt: now, version: 2 },
+  { id: 'f_api', name: 'API Specs', parentId: 'f_work', color: 'sky', icon: 'puzzle', createdAt: now, updatedAt: now, version: 1 },
+  { id: 'f_other', name: 'Personal', parentId: null, color: 'rose', icon: 'uranium', createdAt: now, updatedAt: now, version: 1 },
 ];
 
 const notes: NoteItem[] = [
@@ -25,6 +25,7 @@ const notes: NoteItem[] = [
     content: '# Gateway\n\n1. Route traffic\n2. Verify JWT',
     folderId: 'f_api',
     color: 'amber',
+    icon: 'benzene',
     tags: ['architecture', 'gateway'],
     createdAt: now,
     updatedAt: now,
@@ -67,6 +68,7 @@ test('single note exports cleanly to .opennote.json and .md and round-trips thro
   assert.equal(parsedJson.notes.length, 1);
   assert.equal(parsedJson.notes[0].title, 'Gateway Design');
   assert.equal(parsedJson.notes[0].color, 'amber');
+  assert.equal(parsedJson.notes[0].icon, 'benzene');
   assert.equal(parsedJson.notes[0].exposeToMcp, false);
 
   const parsedMd = parseImportFiles([{ name: mdExport.filename, text: mdExport.content }]);
@@ -75,6 +77,7 @@ test('single note exports cleanly to .opennote.json and .md and round-trips thro
   assert.equal(parsedMd.notes[0].title, 'Gateway Design');
   assert.deepEqual(parsedMd.notes[0].tags, ['architecture', 'gateway']);
   assert.equal(parsedMd.notes[0].color, 'amber');
+  assert.equal(parsedMd.notes[0].icon, 'benzene');
   assert.equal(parsedMd.notes[0].content, notes[0].content);
 
   // Plain Markdown without frontmatter uses filename as title
@@ -110,7 +113,9 @@ test('folder export includes nested subfolders and remaps IDs cleanly on import 
   assert.notEqual(importedRoot.id, 'f_work');
   assert.notEqual(importedSub.id, 'f_api');
   assert.equal(importedRoot.name, 'Work (Imported)');
+  assert.equal(importedRoot.icon, 'gaia');
   assert.equal(importedSub.name, 'API Specs');
+  assert.equal(importedSub.icon, 'puzzle');
 
   const gatewayNote = materialized.notes.find((n) => n.title === 'Gateway Design')!;
   const checklistNote = materialized.notes.find((n) => n.title === 'Work Checklist')!;
@@ -124,6 +129,9 @@ test('vault export captures all active folders and notes and warns on bad import
   const vaultFile = createVaultExportJson(folders, notes);
   assert.equal(vaultFile.folderCount, 3);
   assert.equal(vaultFile.noteCount, 3);
+
+  const parsedVault = parseImportFiles([{ name: vaultFile.filename, text: vaultFile.content }]);
+  assert.equal(parsedVault.folders.find((f) => f.name === 'Personal')?.icon, 'uranium');
 
   const badImport = parseImportFiles([
     { name: 'broken.json', text: '{not valid json' },

@@ -9,7 +9,18 @@ export type MarkdownBlock =
   | { type: 'blockquote'; lines: string[] }
   | { type: 'code'; lang: string; code: string }
   | { type: 'concept'; diagram: ConceptDiagram }
-  | { type: 'list'; ordered: boolean; items: Array<{ text: string; checked?: boolean; num?: number; lineIndex: number }> }
+  | {
+      type: 'list';
+      ordered: boolean;
+      items: Array<{
+        text: string;
+        checked?: boolean;
+        num?: number;
+        markerSep?: '.' | ')';
+        depth?: number;
+        lineIndex: number;
+      }>;
+    }
   | { type: 'table'; headers: string[]; rows: string[][] }
   | { type: 'aligned'; align: TextAlignment; blocks: MarkdownBlock[] }
   | { type: 'hr' };
@@ -53,6 +64,17 @@ export function extractWikilinks(content: string): string[] {
     if (inner) set.add(inner);
   }
   return Array.from(set);
+}
+
+const UNORDERED_ITEM_RE = /^([ \t]*)[•●◦▪‣\-*+]\s+(.*)$/;
+const ORDERED_ITEM_RE = /^([ \t]*)(\d+)([.)])\s+(.*)$/;
+
+function computeIndentDepth(leadingWhitespace: string): number {
+  let spaces = 0;
+  for (const ch of leadingWhitespace) {
+    spaces += ch === '\t' ? 2 : 1;
+  }
+  return Math.min(4, Math.floor(spaces / 2));
 }
 
 export function parseMarkdownBlocks(markdown: string): MarkdownBlock[] {
@@ -179,20 +201,29 @@ export function parseMarkdownBlocks(markdown: string): MarkdownBlock[] {
       continue;
     }
 
-    // Unordered / Task list
-    if (/^\s*[-*+]\s+/.test(line)) {
-      const items: Array<{ text: string; checked?: boolean; lineIndex: number }> = [];
-      while (i < lines.length && /^\s*[-*+]\s+/.test(lines[i])) {
-        const rawItem = lines[i].replace(/^\s*[-*+]\s+/, '');
+    // Unordered / Unicode bullet / Task list
+    if (UNORDERED_ITEM_RE.test(line)) {
+      const items: Array<{
+        text: string;
+        checked?: boolean;
+        depth?: number;
+        lineIndex: number;
+      }> = [];
+      while (i < lines.length) {
+        const um = lines[i].match(UNORDERED_ITEM_RE);
+        if (!um) break;
+        const depth = computeIndentDepth(um[1]);
+        const rawItem = um[2];
         const taskMatch = rawItem.match(/^\[( |x|X)\]\s+(.*)$/);
         if (taskMatch) {
           items.push({
             checked: taskMatch[1].toLowerCase() === 'x',
             text: taskMatch[2],
+            depth,
             lineIndex: i,
           });
         } else {
-          items.push({ text: rawItem, lineIndex: i });
+          items.push({ text: rawItem, depth, lineIndex: i });
         }
         i += 1;
       }
@@ -200,17 +231,27 @@ export function parseMarkdownBlocks(markdown: string): MarkdownBlock[] {
       continue;
     }
 
-    // Ordered list
-    const orderedMatch = line.match(/^\s*(\d+)\.\s+(.*)$/);
-    if (orderedMatch) {
-      const items: Array<{ text: string; checked?: boolean; num?: number; lineIndex: number }> = [];
+    // Ordered list (supports both "1. item" and "1) item")
+    if (ORDERED_ITEM_RE.test(line)) {
+      const items: Array<{
+        text: string;
+        checked?: boolean;
+        num?: number;
+        markerSep?: '.' | ')';
+        depth?: number;
+        lineIndex: number;
+      }> = [];
       while (i < lines.length) {
-        const m = lines[i].match(/^\s*(\d+)\.\s+(.*)$/);
+        const m = lines[i].match(ORDERED_ITEM_RE);
         if (!m) break;
-        const parsedNum = Number.parseInt(m[1], 10);
+        const depth = computeIndentDepth(m[1]);
+        const parsedNum = Number.parseInt(m[2], 10);
+        const markerSep = (m[3] === ')' ? ')' : '.') as '.' | ')';
         items.push({
-          text: m[2],
+          text: m[4],
           num: Number.isFinite(parsedNum) ? parsedNum : items.length + 1,
+          markerSep,
+          depth,
           lineIndex: i,
         });
         i += 1;
@@ -219,7 +260,7 @@ export function parseMarkdownBlocks(markdown: string): MarkdownBlock[] {
       continue;
     }
 
-    // Paragraph (consume consecutive non-block lines)
+    // Paragraph (preserve single line breaks so structured lines stay distinct)
     const paraLines: string[] = [];
     while (
       i < lines.length &&
@@ -227,15 +268,20 @@ export function parseMarkdownBlocks(markdown: string): MarkdownBlock[] {
       !/^```/.test(lines[i]) &&
       !/^(#{1,4})\s+/.test(lines[i]) &&
       !/^\s*>\s?/.test(lines[i]) &&
-      !/^\s*[-*+]\s+/.test(lines[i]) &&
-      !/^\s*\d+\.\s+/.test(lines[i]) &&
+      !UNORDERED_ITEM_RE.test(lines[i]) &&
+      !ORDERED_ITEM_RE.test(lines[i]) &&
       !/^\s*<div\s+align="(left|center|right)"\s*>/i.test(lines[i]) &&
-      !/^\s*(?:-{3,}|\*{3,}|_{3,})\s*$/.test(lines[i])
+      !/^\s*(?:-{3,}|\*{3,}|_{3,})\s*$/.test(lines[i]) &&
+      !(
+        lines[i].includes('|') &&
+        i + 1 < lines.length &&
+        /^\s*\|?[\s:-]+\|[\s|:-]*$/.test(lines[i + 1])
+      )
     ) {
       paraLines.push(lines[i]);
       i += 1;
     }
-    blocks.push({ type: 'paragraph', text: paraLines.join(' ') });
+    blocks.push({ type: 'paragraph', text: paraLines.join('\n') });
   }
 
   return blocks;

@@ -4,9 +4,6 @@ import {
   ChevronRight,
   Download,
   FilePlus2,
-  FileText,
-  Folder,
-  FolderOpen,
   FolderPlus,
   Hash,
   Palette,
@@ -18,7 +15,8 @@ import {
   Upload,
   X,
 } from 'lucide-react';
-import type { FolderColor, FolderItem, NoteItem } from '../types';
+import type { FolderColor, FolderItem, NoteItem, VaultIconId } from '../types';
+import { VAULT_ICON_CATALOG } from '../utils/icons';
 import {
   FOLDER_COLORS,
   buildFolderTree,
@@ -26,6 +24,8 @@ import {
   filterNotes,
   type FolderTreeNode,
 } from '../utils/vault';
+import { IconColorPicker } from './IconColorPicker';
+import { VaultIcon } from './VaultIcons';
 
 interface SidebarProps {
   isOpen: boolean;
@@ -39,9 +39,15 @@ interface SidebarProps {
   onSelectTag: (tag: string | null) => void;
   onSelectNote: (noteId: string) => void;
   onCreateNote: (folderId: string | null) => void;
-  onCreateFolder: (name: string, parentId: string | null, color?: FolderColor) => void;
+  onCreateFolder: (
+    name: string,
+    parentId: string | null,
+    color?: FolderColor,
+    icon?: VaultIconId,
+  ) => void;
   onRenameFolder: (folderId: string, name: string) => void;
   onChangeFolderColor: (folderId: string, color: FolderColor) => void;
+  onChangeFolderIcon: (folderId: string, icon: VaultIconId) => void;
   onDeleteFolder: (folderId: string) => void;
   onPrintFolder: (folderId: string) => void;
   onShareFolder: (folderId: string) => void;
@@ -50,6 +56,7 @@ interface SidebarProps {
   onExportNote: (noteId: string) => void;
   onOpenImportExport: (mode: 'import' | 'export') => void;
   onChangeNoteColor: (noteId: string, color: FolderColor | undefined) => void;
+  onChangeNoteIcon: (noteId: string, icon: VaultIconId) => void;
   onDeleteNote: (noteId: string) => void;
   onMoveNote: (noteId: string, targetFolderId: string | null) => void;
   onMoveFolder: (folderId: string, targetParentId: string | null) => void;
@@ -72,6 +79,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onCreateFolder,
   onRenameFolder,
   onChangeFolderColor,
+  onChangeFolderIcon,
   onDeleteFolder,
   onPrintFolder,
   onShareFolder,
@@ -80,6 +88,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onExportNote,
   onOpenImportExport,
   onChangeNoteColor,
+  onChangeNoteIcon,
   onDeleteNote,
   onMoveNote,
   onMoveFolder,
@@ -93,6 +102,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const [creatingFolderParent, setCreatingFolderParent] = useState<string | null | undefined>(undefined);
   const [newFolderName, setNewFolderName] = useState('');
   const [newFolderColor, setNewFolderColor] = useState<FolderColor>('indigo');
+  const [newFolderIcon, setNewFolderIcon] = useState<VaultIconId>('default');
   const [renamingFolderId, setRenamingFolderId] = useState<string | null>(null);
   const [renameText, setRenameText] = useState('');
   const [colorPickerFolderId, setColorPickerFolderId] = useState<string | null>(null);
@@ -115,12 +125,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
     e.preventDefault();
     const trimmed = newFolderName.trim();
     if (!trimmed) return;
-    onCreateFolder(trimmed, creatingFolderParent ?? null, newFolderColor);
+    onCreateFolder(trimmed, creatingFolderParent ?? null, newFolderColor, newFolderIcon);
     if (creatingFolderParent) {
       setExpandedFolders((prev) => ({ ...prev, [creatingFolderParent]: true }));
     }
     setNewFolderName('');
     setNewFolderColor('indigo');
+    setNewFolderIcon('default');
     setCreatingFolderParent(undefined);
   };
 
@@ -179,9 +190,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
             }}
             className="flex items-center gap-2 min-w-0 flex-1 text-left"
           >
-            <FileText
+            <VaultIcon
+              icon={note.icon}
+              kind="note"
               className={`w-3.5 h-3.5 shrink-0 ${
-                noteColorSpec ? noteColorSpec.iconClass : 'opacity-70'
+                noteColorSpec ? noteColorSpec.iconClass : 'opacity-75'
               }`}
             />
             <span className="truncate">{note.title || 'Untitled Note'}</span>
@@ -221,10 +234,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
             </button>
             <button
               type="button"
-              aria-label={`Customize color for file '${note.title || 'Untitled Note'}'`}
-              title="File color"
+              aria-label={`Customize icon and color for file '${note.title || 'Untitled Note'}'`}
+              title="File icon & color"
               onClick={(e) => {
                 e.stopPropagation();
+                setColorPickerFolderId(null);
                 setColorPickerNoteId((prev) => (prev === note.id ? null : note.id));
               }}
               className="p-1 rounded text-slate-400 hover:text-indigo-600 dark:hover:text-indigo-400"
@@ -246,50 +260,21 @@ export const Sidebar: React.FC<SidebarProps> = ({
         </div>
 
         {showNoteColorPicker && (
-          <div
-            style={{ paddingLeft: `${depth * 14 + 26}px` }}
-            className="flex items-center gap-1.5 py-1.5 pr-2"
-            role="group"
-            aria-label={`File color options for ${note.title || 'Untitled Note'}`}
-          >
-            <button
-              type="button"
-              aria-label={`Reset file '${note.title || 'Untitled Note'}' color to Default`}
-              title="Default"
-              onClick={() => {
-                onChangeNoteColor(note.id, undefined);
+          <div style={{ paddingLeft: `${depth * 14 + 10}px` }} className="py-1.5 pr-1">
+            <IconColorPicker
+              kind="note"
+              targetLabel={note.title || 'Untitled Note'}
+              currentColor={note.color}
+              currentIcon={note.icon}
+              allowResetColor
+              onSelectColor={(c) => {
+                onChangeNoteColor(note.id, c);
+              }}
+              onSelectIcon={(ic) => {
+                onChangeNoteIcon(note.id, ic);
                 setColorPickerNoteId(null);
               }}
-              className={`w-4 h-4 rounded-full border-2 flex items-center justify-center text-[9px] text-slate-500 ${
-                !note.color
-                  ? 'border-slate-900 dark:border-white scale-110'
-                  : 'border-slate-300 dark:border-slate-600'
-              }`}
-            >
-              ×
-            </button>
-            {FOLDER_COLOR_KEYS.map((colorKey) => {
-              const spec = FOLDER_COLORS[colorKey];
-              const isCurrent = note.color === colorKey;
-              return (
-                <button
-                  key={colorKey}
-                  type="button"
-                  aria-label={`Set file '${note.title || 'Untitled Note'}' color to ${spec.label}`}
-                  title={spec.label}
-                  onClick={() => {
-                    onChangeNoteColor(note.id, colorKey);
-                    setColorPickerNoteId(null);
-                  }}
-                  className={`w-4 h-4 rounded-full border-2 transition-transform ${
-                    isCurrent
-                      ? 'border-slate-900 dark:border-white scale-110'
-                      : 'border-transparent hover:scale-110'
-                  }`}
-                  style={{ backgroundColor: spec.swatch }}
-                />
-              );
-            })}
+            />
           </div>
         )}
       </div>
@@ -372,11 +357,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
               ) : (
                 <ChevronRight className="w-3.5 h-3.5 shrink-0 text-slate-400" />
               )}
-              {isExpanded ? (
-                <FolderOpen className={`w-4 h-4 shrink-0 ${folderColorSpec.iconClass}`} />
-              ) : (
-                <Folder className={`w-4 h-4 shrink-0 ${folderColorSpec.iconClass}`} />
-              )}
+              <VaultIcon
+                icon={branch.folder.icon}
+                kind="folder"
+                isOpen={isExpanded}
+                className={`w-4 h-4 shrink-0 ${folderColorSpec.iconClass}`}
+              />
               <span className="truncate">{branch.folder.name}</span>
             </button>
           )}
@@ -397,10 +383,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
             </button>
             <button
               type="button"
-              aria-label={`Customize color for ${branch.folder.name}`}
-              title="Folder color"
+              aria-label={`Customize icon and color for ${branch.folder.name}`}
+              title="Folder icon & color"
               onClick={(e) => {
                 e.stopPropagation();
+                setColorPickerNoteId(null);
                 setColorPickerFolderId((prev) =>
                   prev === branch.folder.id ? null : branch.folder.id,
                 );
@@ -482,34 +469,20 @@ export const Sidebar: React.FC<SidebarProps> = ({
         </div>
 
         {showColorPicker && (
-          <div
-            style={{ paddingLeft: `${depth * 14 + 26}px` }}
-            className="flex items-center gap-1.5 py-1.5 pr-2"
-            role="group"
-            aria-label={`Color options for ${branch.folder.name}`}
-          >
-            {FOLDER_COLOR_KEYS.map((colorKey) => {
-              const spec = FOLDER_COLORS[colorKey];
-              const isCurrent = folderColorKey === colorKey;
-              return (
-                <button
-                  key={colorKey}
-                  type="button"
-                  aria-label={`Set folder '${branch.folder.name}' color to ${spec.label}`}
-                  title={spec.label}
-                  onClick={() => {
-                    onChangeFolderColor(branch.folder.id, colorKey);
-                    setColorPickerFolderId(null);
-                  }}
-                  className={`w-4 h-4 rounded-full border-2 transition-transform ${
-                    isCurrent
-                      ? 'border-slate-900 dark:border-white scale-110'
-                      : 'border-transparent hover:scale-110'
-                  }`}
-                  style={{ backgroundColor: spec.swatch }}
-                />
-              );
-            })}
+          <div style={{ paddingLeft: `${depth * 14 + 8}px` }} className="py-1.5 pr-1">
+            <IconColorPicker
+              kind="folder"
+              targetLabel={branch.folder.name}
+              currentColor={folderColorKey}
+              currentIcon={branch.folder.icon}
+              onSelectColor={(colorKey) => {
+                if (colorKey) onChangeFolderColor(branch.folder.id, colorKey);
+              }}
+              onSelectIcon={(iconId) => {
+                onChangeFolderIcon(branch.folder.id, iconId);
+                setColorPickerFolderId(null);
+              }}
+            />
           </div>
         )}
 
@@ -639,6 +612,28 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     }`}
                     style={{ backgroundColor: spec.swatch }}
                   />
+                );
+              })}
+            </div>
+            <div className="flex flex-wrap items-center gap-1" role="group" aria-label="New folder icon">
+              {VAULT_ICON_CATALOG.map((item) => {
+                const selected = newFolderIcon === item.id;
+                const spec = FOLDER_COLORS[newFolderColor] ?? FOLDER_COLORS.indigo;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    title={item.label}
+                    aria-label={`New folder icon ${item.label}`}
+                    onClick={() => setNewFolderIcon(item.id)}
+                    className={`p-1 rounded border transition-colors ${
+                      selected
+                        ? `border-indigo-500 bg-indigo-50 dark:bg-indigo-950/60 ${spec.iconClass}`
+                        : 'border-slate-200 dark:border-slate-800 text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'
+                    }`}
+                  >
+                    <VaultIcon icon={item.id} kind="folder" isOpen className="w-3.5 h-3.5" />
+                  </button>
                 );
               })}
             </div>

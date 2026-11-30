@@ -21,6 +21,7 @@ import {
   LogOut,
   Menu,
   Moon,
+  Orbit,
   Palette,
   Plug,
   Printer,
@@ -39,12 +40,14 @@ import { AdminDashboard } from './components/AdminDashboard';
 import { AuthGate } from './components/AuthGate';
 import { ConceptCanvas } from './components/ConceptCanvas';
 import { ContextMenu, type ContextMenuItem } from './components/ContextMenu';
+import { IconColorPicker } from './components/IconColorPicker';
 import {
   ImportExportModal,
   type ImportExportInitialState,
 } from './components/ImportExportModal';
 import { MarkdownPreview } from './components/MarkdownPreview';
 import { McpModal } from './components/McpModal';
+import { NodeGraphView } from './components/NodeGraphView';
 import {
   SegmentedMarkdownEditor,
   type SegmentedMarkdownEditorHandle,
@@ -52,6 +55,7 @@ import {
 import { SharedView } from './components/SharedView';
 import { ShareModal } from './components/ShareModal';
 import { Sidebar } from './components/Sidebar';
+import { VaultIcon } from './components/VaultIcons';
 import type {
   AuthSession,
   ConceptDiagram,
@@ -63,6 +67,7 @@ import type {
   FolderItem,
   NoteItem,
   ShareLinkInfo,
+  VaultIconId,
 } from './types';
 import {
   deriveVaultKey,
@@ -264,6 +269,7 @@ export default function App() {
   const [vaultReady, setVaultReady] = useState(false);
 
   const [activeNoteId, setActiveNoteId] = useState<string | null>(null);
+  const [workspaceView, setWorkspaceView] = useState<'notes' | 'graph'>('notes');
   const [searchQuery, setSearchQuery] = useState('');
   const [activeTag, setActiveTag] = useState<string | null>(null);
   const [sidebarOpen, setSidebarOpen] = useState(false);
@@ -986,6 +992,7 @@ export default function App() {
     name: string,
     parentId: string | null,
     color: FolderColor = 'indigo',
+    icon: VaultIconId = 'default',
   ) => {
     const now = Date.now();
     const folder: FolderItem = {
@@ -993,6 +1000,7 @@ export default function App() {
       name,
       parentId,
       color,
+      icon,
       createdAt: now,
       updatedAt: now,
       version: 1,
@@ -1041,10 +1049,35 @@ export default function App() {
     persistLocal(notesRef.current, nextFolders, nextPending);
   };
 
+  const handleChangeFolderIcon = (folderId: string, icon: VaultIconId) => {
+    const now = Date.now();
+    const nextFolders = foldersRef.current.map((f) =>
+      f.id === folderId ? { ...f, icon, updatedAt: now, version: f.version + 1 } : f,
+    );
+    const nextPending: PendingSyncState = {
+      ...pendingRef.current,
+      dirtyFolderIds: Array.from(new Set([...pendingRef.current.dirtyFolderIds, folderId])),
+    };
+    foldersRef.current = nextFolders;
+    pendingRef.current = nextPending;
+    setFolders(nextFolders);
+    setPending(nextPending);
+    persistLocal(notesRef.current, nextFolders, nextPending);
+  };
+
   const handleChangeNoteColor = (noteId: string, color: FolderColor | undefined) => {
     mutateNote(noteId, (prev) => ({
       ...prev,
       color,
+      updatedAt: Date.now(),
+      version: prev.version + 1,
+    }));
+  };
+
+  const handleChangeNoteIcon = (noteId: string, icon: VaultIconId) => {
+    mutateNote(noteId, (prev) => ({
+      ...prev,
+      icon,
       updatedAt: Date.now(),
       version: prev.version + 1,
     }));
@@ -1755,13 +1788,18 @@ export default function App() {
         onSelectTag={setActiveTag}
         onSelectNote={(id) => {
           setActiveNoteId(id);
+          setWorkspaceView('notes');
           setEditingDiagram(null);
           setNoteColorPickerOpen(false);
         }}
-        onCreateNote={handleCreateNote}
+        onCreateNote={(folderId) => {
+          handleCreateNote(folderId);
+          setWorkspaceView('notes');
+        }}
         onCreateFolder={handleCreateFolder}
         onRenameFolder={handleRenameFolder}
         onChangeFolderColor={handleChangeFolderColor}
+        onChangeFolderIcon={handleChangeFolderIcon}
         onDeleteFolder={handleDeleteFolder}
         onPrintFolder={handlePrintFolder}
         onShareFolder={(folderId) => setShareTarget({ type: 'folder', id: folderId })}
@@ -1784,6 +1822,7 @@ export default function App() {
           }
         }}
         onChangeNoteColor={handleChangeNoteColor}
+        onChangeNoteIcon={handleChangeNoteIcon}
         onDeleteNote={handleDeleteNote}
         onMoveNote={handleMoveNote}
         onMoveFolder={handleMoveFolder}
@@ -1896,6 +1935,30 @@ export default function App() {
             <button
               type="button"
               onClick={() =>
+                setWorkspaceView((prev) => (prev === 'graph' ? 'notes' : 'graph'))
+              }
+              aria-pressed={workspaceView === 'graph'}
+              aria-label="Toggle Node View"
+              title="Toggle Obsidian / Horizon Node View"
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                workspaceView === 'graph'
+                  ? 'border-emerald-500 bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300'
+                  : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
+              }`}
+            >
+              <Orbit
+                className={`w-3.5 h-3.5 ${
+                  workspaceView === 'graph'
+                    ? 'text-emerald-600 dark:text-emerald-400'
+                    : 'text-indigo-600 dark:text-indigo-400'
+                }`}
+              />
+              <span>{workspaceView === 'graph' ? 'Back to Notes' : 'Node View'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() =>
                 setImportExportState({
                   tab: 'export',
                   scope: activeNote ? 'note' : 'vault',
@@ -1950,7 +2013,29 @@ export default function App() {
           </div>
         </header>
 
-        {!activeNote ? (
+        {workspaceView === 'graph' ? (
+          <NodeGraphView
+            folders={folders}
+            notes={notes}
+            activeNoteId={activeNoteId}
+            theme={settings.theme}
+            vaultLabel={
+              vaultCtx.session?.user
+                ? getSyncUserLabel(vaultCtx.session.user)
+                : 'opennote Vault'
+            }
+            onOpenNote={(noteId) => {
+              setActiveNoteId(noteId);
+              setWorkspaceView('notes');
+              setEditingDiagram(null);
+              setNoteColorPickerOpen(false);
+            }}
+            onCreateNoteInFolder={(folderId) => {
+              handleCreateNote(folderId);
+              setWorkspaceView('notes');
+            }}
+          />
+        ) : !activeNote ? (
           <div className="flex-1 flex flex-col items-center justify-center p-8 text-center space-y-3">
             <h2 className="text-lg font-semibold text-slate-800 dark:text-slate-100">
               No note selected
@@ -2216,13 +2301,15 @@ export default function App() {
             <div className="px-6 2xl:px-8 py-3 border-b border-slate-200 dark:border-slate-800 space-y-2.5 bg-white dark:bg-slate-950 shrink-0">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div className="flex items-center gap-2.5 flex-1 min-w-[200px]">
-                  {activeNote.color && (
-                    <span
-                      className="w-3 h-3 rounded-full shrink-0"
-                      style={{ backgroundColor: FOLDER_COLORS[activeNote.color]?.swatch }}
-                      aria-hidden="true"
-                    />
-                  )}
+                  <VaultIcon
+                    icon={activeNote.icon}
+                    kind="note"
+                    className={`w-5 h-5 shrink-0 ${
+                      activeNote.color
+                        ? FOLDER_COLORS[activeNote.color]?.iconClass
+                        : 'text-slate-400 dark:text-slate-500'
+                    }`}
+                  />
                   <input
                     type="text"
                     aria-label="Note title"
@@ -2249,11 +2336,11 @@ export default function App() {
                     <button
                       type="button"
                       onClick={() => setNoteColorPickerOpen((prev) => !prev)}
-                      aria-label="Customize active file color"
+                      aria-label="Customize active file icon and color"
                       className="inline-flex items-center gap-1.5 px-2 py-1 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs"
                     >
                       <Palette className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
-                      <span>File Color</span>
+                      <span>Icon &amp; Color</span>
                       {activeNote.color && (
                         <span
                           className="w-2.5 h-2.5 rounded-full"
@@ -2263,48 +2350,21 @@ export default function App() {
                     </button>
 
                     {noteColorPickerOpen && (
-                      <div
-                        role="group"
-                        aria-label="Active file color swatches"
-                        className="absolute right-0 mt-1.5 z-30 p-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-xl flex items-center gap-1.5"
-                      >
-                        <button
-                          type="button"
-                          title="Default"
-                          aria-label="Set active file color to Default"
-                          onClick={() => {
-                            handleChangeNoteColor(activeNote.id, undefined);
+                      <div className="absolute right-0 mt-1.5 z-30 w-64">
+                        <IconColorPicker
+                          kind="note"
+                          targetLabel={activeNote.title || 'Untitled Note'}
+                          currentColor={activeNote.color}
+                          currentIcon={activeNote.icon}
+                          allowResetColor
+                          onSelectColor={(colorKey) => {
+                            handleChangeNoteColor(activeNote.id, colorKey);
+                          }}
+                          onSelectIcon={(iconId) => {
+                            handleChangeNoteIcon(activeNote.id, iconId);
                             setNoteColorPickerOpen(false);
                           }}
-                          className={`w-5 h-5 rounded-full border-2 flex items-center justify-center text-[10px] text-slate-500 ${
-                            !activeNote.color
-                              ? 'border-slate-900 dark:border-white scale-110'
-                              : 'border-slate-300 dark:border-slate-600'
-                          }`}
-                        >
-                          ×
-                        </button>
-                        {(Object.keys(FOLDER_COLORS) as FolderColor[]).map((colorKey) => {
-                          const spec = FOLDER_COLORS[colorKey];
-                          return (
-                            <button
-                              key={colorKey}
-                              type="button"
-                              title={spec.label}
-                              aria-label={`Set active file color to ${spec.label}`}
-                              onClick={() => {
-                                handleChangeNoteColor(activeNote.id, colorKey);
-                                setNoteColorPickerOpen(false);
-                              }}
-                              className={`w-5 h-5 rounded-full border-2 transition-transform ${
-                                activeNote.color === colorKey
-                                  ? 'border-slate-900 dark:border-white scale-110'
-                                  : 'border-transparent hover:scale-110'
-                              }`}
-                              style={{ backgroundColor: spec.swatch }}
-                            />
-                          );
-                        })}
+                        />
                       </div>
                     )}
                   </div>

@@ -130,7 +130,7 @@ function renderBlockHtml(block: MarkdownBlock): string {
     case 'heading':
       return `<h${block.level}>${renderInlineHtml(block.text)}</h${block.level}>`;
     case 'paragraph':
-      return `<p>${renderInlineHtml(block.text)}</p>`;
+      return `<p>${renderInlineHtml(block.text).replace(/\n/g, '<br />')}</p>`;
     case 'blockquote':
       return `<blockquote>${block.lines.map((l) => `<p>${renderInlineHtml(l)}</p>`).join('')}</blockquote>`;
     case 'code':
@@ -143,12 +143,13 @@ function renderBlockHtml(block: MarkdownBlock): string {
         block.ordered && block.items[0]?.num !== undefined ? ` start="${block.items[0].num}"` : '';
       const items = block.items
         .map((it) => {
+          const indentAttr = it.depth ? ` style="margin-left:${it.depth * 18}px"` : '';
           if (typeof it.checked === 'boolean') {
-            return `<li class="task">${it.checked ? '&#9745;' : '&#9744;'} ${renderInlineHtml(it.text)}</li>`;
+            return `<li class="task"${indentAttr}>${it.checked ? '&#9745;' : '&#9744;'} ${renderInlineHtml(it.text)}</li>`;
           }
           const valueAttr =
             block.ordered && it.num !== undefined ? ` value="${it.num}"` : '';
-          return `<li${valueAttr}>${renderInlineHtml(it.text)}</li>`;
+          return `<li${valueAttr}${indentAttr}>${renderInlineHtml(it.text)}</li>`;
         })
         .join('');
       return `<${tag}${startAttr}>${items}</${tag}>`;

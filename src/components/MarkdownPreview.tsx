@@ -180,7 +180,10 @@ export const MarkdownPreview: React.FC<MarkdownPreviewProps> = ({
 
           case 'paragraph':
             return (
-              <p key={index} className="leading-[1.7] text-slate-700 dark:text-slate-300">
+              <p
+                key={index}
+                className="leading-[1.7] text-slate-700 dark:text-slate-300 whitespace-pre-line"
+              >
                 {renderInline(block.text, onClickWikilink, onClickTag)}
               </p>
             );
@@ -250,26 +253,33 @@ export const MarkdownPreview: React.FC<MarkdownPreviewProps> = ({
               <ListTag
                 key={index}
                 start={startNum}
-                className={`space-y-1.5 ${
-                  block.ordered ? 'list-decimal pl-7' : 'pl-2'
-                }`}
+                className={`list-none space-y-1.5 ${block.ordered ? 'pl-0' : 'pl-1'}`}
               >
                 {block.items.map((item, itemIdx) => {
+                  const indentStyle =
+                    item.depth && item.depth > 0
+                      ? { paddingLeft: `${item.depth * 1.25}rem` }
+                      : undefined;
+
                   if (typeof item.checked === 'boolean') {
                     return (
-                      <li key={itemIdx} className="flex items-start gap-2.5 list-none">
+                      <li
+                        key={itemIdx}
+                        style={indentStyle}
+                        className="flex items-start gap-2.5 list-none leading-[1.7]"
+                      >
                         <input
                           type="checkbox"
                           checked={item.checked}
                           onChange={() => onToggleChecklist(item.lineIndex)}
                           aria-label={`Toggle task: ${item.text}`}
-                          className="mt-1.5 h-4 w-4 rounded border-slate-300 dark:border-slate-600 text-indigo-600 focus:ring-indigo-500 cursor-pointer"
+                          className="mt-1.5 h-4 w-4 rounded border-slate-300 dark:border-slate-600 text-indigo-600 focus:ring-indigo-500 cursor-pointer shrink-0"
                         />
                         <span
                           className={
                             item.checked
-                              ? 'line-through text-slate-400 dark:text-slate-500'
-                              : ''
+                              ? 'line-through text-slate-400 dark:text-slate-500 min-w-0 flex-1'
+                              : 'min-w-0 flex-1'
                           }
                         >
                           {renderInline(item.text, onClickWikilink, onClickTag)}
@@ -277,13 +287,41 @@ export const MarkdownPreview: React.FC<MarkdownPreviewProps> = ({
                       </li>
                     );
                   }
+
+                  if (block.ordered) {
+                    const displayNum = item.num ?? itemIdx + 1;
+                    const sep = item.markerSep ?? '.';
+                    return (
+                      <li
+                        key={itemIdx}
+                        value={item.num}
+                        style={indentStyle}
+                        className="flex items-start gap-2 list-none leading-[1.7]"
+                      >
+                        <span className="shrink-0 min-w-[1.5rem] font-medium tabular-nums text-slate-500 dark:text-slate-400 select-none">
+                          {displayNum}
+                          {sep}
+                        </span>
+                        <span className="min-w-0 flex-1 text-slate-700 dark:text-slate-300">
+                          {renderInline(item.text, onClickWikilink, onClickTag)}
+                        </span>
+                      </li>
+                    );
+                  }
+
                   return (
                     <li
                       key={itemIdx}
-                      value={block.ordered && item.num !== undefined ? item.num : undefined}
-                      className={block.ordered ? 'pl-1' : 'list-disc ml-5'}
+                      style={indentStyle}
+                      className="flex items-start gap-2.5 list-none leading-[1.7]"
                     >
-                      {renderInline(item.text, onClickWikilink, onClickTag)}
+                      <span
+                        aria-hidden="true"
+                        className="shrink-0 mt-[0.58em] h-1.5 w-1.5 rounded-full bg-slate-500 dark:bg-slate-400"
+                      />
+                      <span className="min-w-0 flex-1 text-slate-700 dark:text-slate-300">
+                        {renderInline(item.text, onClickWikilink, onClickTag)}
+                      </span>
                     </li>
                   );
                 })}

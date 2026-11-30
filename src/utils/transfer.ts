@@ -1,4 +1,5 @@
-import type { FolderColor, FolderItem, NoteItem } from '../types';
+import type { FolderColor, FolderItem, NoteItem, VaultIconId } from '../types';
+import { isValidVaultIconId } from './icons';
 import { FOLDER_COLORS, collectShareSnapshot } from './vault';
 
 export interface OpenNoteArchiveV1 {
@@ -89,6 +90,9 @@ export function createNoteExportMarkdown(note: NoteItem): ExportPayloadFile {
   if (note.color) {
     frontmatterLines.push(`color: ${note.color}`);
   }
+  if (note.icon && note.icon !== 'default') {
+    frontmatterLines.push(`icon: ${note.icon}`);
+  }
   frontmatterLines.push('---', '');
 
   const body = note.content.replace(/^\uFEFF/, '');
@@ -170,6 +174,7 @@ function parseMarkdownFrontmatter(raw: string): {
   title?: string;
   tags: string[];
   color?: FolderColor;
+  icon?: VaultIconId;
   body: string;
 } {
   const normalized = raw.replace(/\r\n/g, '\n');
@@ -183,6 +188,7 @@ function parseMarkdownFrontmatter(raw: string): {
   let title: string | undefined;
   let tags: string[] = [];
   let color: FolderColor | undefined;
+  let icon: VaultIconId | undefined;
 
   for (const line of header.split('\n')) {
     const idx = line.indexOf(':');
@@ -215,10 +221,13 @@ function parseMarkdownFrontmatter(raw: string): {
         .filter(Boolean);
     } else if (key === 'color') {
       color = normalizeColor(val.replace(/^['"]|['"]$/g, ''));
+    } else if (key === 'icon') {
+      const cleanedIcon = val.replace(/^['"]|['"]$/g, '').trim();
+      if (isValidVaultIconId(cleanedIcon)) icon = cleanedIcon;
     }
   }
 
-  return { title, tags: Array.from(new Set(tags)), color, body };
+  return { title, tags: Array.from(new Set(tags)), color, icon, body };
 }
 
 function coerceFolderItem(raw: unknown, now: number): FolderItem | null {
@@ -227,11 +236,13 @@ function coerceFolderItem(raw: unknown, now: number): FolderItem | null {
   const id = typeof obj.id === 'string' && obj.id.trim() ? obj.id.trim() : generateId('fld');
   const name = typeof obj.name === 'string' && obj.name.trim() ? obj.name.trim() : 'Imported Folder';
   const parentId = typeof obj.parentId === 'string' && obj.parentId.trim() ? obj.parentId.trim() : null;
+  const icon = isValidVaultIconId(obj.icon) ? obj.icon : undefined;
   return {
     id,
     name,
     parentId,
     color: normalizeColor(obj.color) ?? 'indigo',
+    icon,
     createdAt: typeof obj.createdAt === 'number' ? obj.createdAt : now,
     updatedAt: typeof obj.updatedAt === 'number' ? obj.updatedAt : now,
     version: 1,
@@ -246,6 +257,7 @@ function coerceNoteItem(raw: unknown, now: number): NoteItem | null {
   const title = typeof obj.title === 'string' && obj.title.trim() ? obj.title.trim() : 'Imported Note';
   const content = typeof obj.content === 'string' ? obj.content : '';
   const folderId = typeof obj.folderId === 'string' && obj.folderId.trim() ? obj.folderId.trim() : null;
+  const icon = isValidVaultIconId(obj.icon) ? obj.icon : undefined;
   const tags = Array.isArray(obj.tags)
     ? Array.from(new Set(obj.tags.map((t) => String(t).trim().toLowerCase()).filter(Boolean)))
     : [];
@@ -255,6 +267,7 @@ function coerceNoteItem(raw: unknown, now: number): NoteItem | null {
     content,
     folderId,
     color: normalizeColor(obj.color),
+    icon,
     tags,
     createdAt: typeof obj.createdAt === 'number' ? obj.createdAt : now,
     updatedAt: typeof obj.updatedAt === 'number' ? obj.updatedAt : now,
@@ -314,7 +327,7 @@ export function parseImportFiles(
     }
 
     if (lower.endsWith('.md') || lower.endsWith('.markdown') || lower.endsWith('.txt')) {
-      const { title: fmTitle, tags, color, body } = parseMarkdownFrontmatter(file.text);
+      const { title: fmTitle, tags, color, icon, body } = parseMarkdownFrontmatter(file.text);
       const baseName = file.name.replace(/\.(md|markdown|txt)$/i, '').trim() || 'Imported Note';
       const title = fmTitle || baseName;
       notes.push({
@@ -323,6 +336,7 @@ export function parseImportFiles(
         content: body,
         folderId: null,
         color,
+        icon,
         tags,
         createdAt: now,
         updatedAt: now,
@@ -383,6 +397,7 @@ export function materializeImportedItems(
       name: finalName,
       parentId: mappedParent,
       color: folder.color ?? 'indigo',
+      icon: folder.icon,
       createdAt: folder.createdAt || now,
       updatedAt: now,
       version: 1,
@@ -401,6 +416,7 @@ export function materializeImportedItems(
       content: note.content,
       folderId: mappedFolderId,
       color: note.color,
+      icon: note.icon,
       tags: [...note.tags],
       createdAt: note.createdAt || now,
       updatedAt: now,

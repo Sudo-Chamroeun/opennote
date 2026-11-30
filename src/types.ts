@@ -63,12 +63,45 @@ export interface ConceptDiagram {
   edges: DiagramEdge[];
 }
 
+export type VaultIconId =
+  | 'default'
+  | 'gaia'
+  | 'signal'
+  | 'flame'
+  | 'forge'
+  | 'archive'
+  | 'wave'
+  | 'peak'
+  | 'flora'
+  | 'paw'
+  | 'dna'
+  | 'orbit'
+  | 'cyberhex'
+  | 'benzene'
+  | 'crystal'
+  | 'isotope'
+  | 'beaker'
+  | 'hydrogen'
+  | 'uranium'
+  | 'oxygen'
+  | 'carbon'
+  | 'gold'
+  | 'puzzle'
+  | 'puzzle_duo'
+  | 'tangram'
+  | 'smile'
+  | 'wink'
+  | 'cool'
+  | 'person'
+  | 'brain';
+
 export interface NoteItem {
   id: string;
   title: string;
   content: string;
   folderId: string | null;
   color?: FolderColor;
+  icon?: VaultIconId;
   tags: string[];
   createdAt: number;
   updatedAt: number;
@@ -92,6 +125,7 @@ export interface FolderItem {
   name: string;
   parentId: string | null;
   color?: FolderColor;
+  icon?: VaultIconId;
   createdAt: number;
   updatedAt: number;
   version: number;
