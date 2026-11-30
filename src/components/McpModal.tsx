@@ -7,12 +7,11 @@ import {
   Eye,
   EyeOff,
   KeyRound,
-  Link2,
-  Pencil,
-  Plug,
+  Layers,
+  Plus,
   RefreshCw,
   Search,
-  Shapes,
+  Terminal,
   Trash2,
   X,
 } from 'lucide-react';
@@ -70,6 +69,8 @@ type McpClientId =
   | 'hermes'
   | 'stdio';
 
+type ModalViewMode = 'inspect' | 'create' | 'vault';
+
 interface McpPreset {
   id: McpClientId;
   name: string;
@@ -78,7 +79,7 @@ interface McpPreset {
   buildConfig: (origin: string, token: string) => string;
 }
 
-const DEFAULT_NEW_SCOPES: McpTokenScopes = {
+const DEFAULT_SCOPES: McpTokenScopes = {
   read: true,
   write: true,
   diagrams: true,
@@ -133,7 +134,7 @@ const MCP_PRESETS: McpPreset[] = [
     id: 'lmstudio',
     name: 'LM Studio',
     configPath: '~/.lmstudio/mcp.json',
-    note: 'In LM Studio open Program -> Install -> Edit mcp.json (supports remote Bionic MCP HTTP or local stdio bridge).',
+    note: 'In LM Studio open Program -> Install -> Edit mcp.json.',
     buildConfig: (origin, token) =>
       JSON.stringify(
         {
@@ -176,7 +177,7 @@ const MCP_PRESETS: McpPreset[] = [
     id: 'claude-desktop',
     name: 'Claude Desktop',
     configPath: 'claude_desktop_config.json',
-    note: 'Claude Desktop requires a stdio bridge in claude_desktop_config.json (macOS: ~/Library/Application Support/Claude/ · Windows: %APPDATA%\\Claude\\), or paste the Connector URL below in Settings -> Connectors.',
+    note: 'Add to claude_desktop_config.json or paste the Connector URL below in Settings -> Connectors.',
     buildConfig: (origin, token) =>
       JSON.stringify(
         {
@@ -259,88 +260,37 @@ const MCP_PRESETS: McpPreset[] = [
   },
 ];
 
-interface AccessSegmentedControlProps {
-  value: McpAccessLevel;
-  allowDiagrams: boolean;
-  targetLabel: string;
-  onChangeLevel: (level: McpAccessLevel) => void;
-  onToggleDiagrams: () => void;
+type AccessDropdownValue = 'none' | 'read' | 'readwrite' | 'readwrite_diagrams';
+
+function toAccessDropdownValue(perm: McpAccessLevel, allowDiagrams: boolean): AccessDropdownValue {
+  if (perm === 'none') return 'none';
+  if (perm === 'read') return 'read';
+  return allowDiagrams ? 'readwrite_diagrams' : 'readwrite';
 }
 
-const AccessSegmentedControl: React.FC<AccessSegmentedControlProps> = ({
-  value,
-  allowDiagrams,
-  targetLabel,
-  onChangeLevel,
-  onToggleDiagrams,
-}) => {
-  const levels: Array<{ id: McpAccessLevel; label: string }> = [
-    { id: 'none', label: 'Off' },
-    { id: 'read', label: 'Read' },
-    { id: 'readwrite', label: 'Read & Write' },
-  ];
+function fromAccessDropdownValue(val: AccessDropdownValue): {
+  permission: McpAccessLevel;
+  allowDiagrams: boolean;
+} {
+  if (val === 'none') return { permission: 'none', allowDiagrams: false };
+  if (val === 'read') return { permission: 'read', allowDiagrams: false };
+  if (val === 'readwrite') return { permission: 'readwrite', allowDiagrams: false };
+  return { permission: 'readwrite', allowDiagrams: true };
+}
 
-  const diagActive = value === 'readwrite' && allowDiagrams;
+function maskTokenSecret(secret: string): string {
+  if (secret.length <= 14) return `${secret.slice(0, 6)}••••••••`;
+  return `${secret.slice(0, 12)}••••••••••••••••${secret.slice(-4)}`;
+}
 
-  return (
-    <div className="inline-flex items-center gap-1.5 shrink-0">
-      <div
-        role="group"
-        aria-label={`MCP access level for ${targetLabel}`}
-        className="inline-flex rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-0.5 shrink-0"
-      >
-        {levels.map((lvl) => {
-          const active = value === lvl.id;
-          let activeClass =
-            'bg-slate-200 dark:bg-slate-700 text-slate-900 dark:text-white font-semibold';
-          if (lvl.id === 'read' && active) {
-            activeClass =
-              'bg-sky-600 text-white font-semibold';
-          } else if (lvl.id === 'readwrite' && active) {
-            activeClass =
-              'bg-emerald-600 text-white font-semibold';
-          }
-          return (
-            <button
-              key={lvl.id}
-              type="button"
-              aria-pressed={active}
-              aria-label={`Set ${targetLabel} MCP access to ${lvl.label}`}
-              onClick={() => onChangeLevel(lvl.id)}
-              className={`px-2 py-0.5 text-[11px] rounded transition-colors whitespace-nowrap shrink-0 ${
-                active
-                  ? activeClass
-                  : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
-              }`}
-            >
-              {lvl.label}
-            </button>
-          );
-        })}
-      </div>
-
-      <button
-        type="button"
-        aria-pressed={diagActive}
-        aria-label={`Allow AI diagrams for ${targetLabel}`}
-        title={
-          diagActive
-            ? 'Agents can create & edit concept diagrams here'
-            : 'Click to allow agents to create/edit concept diagrams (enables Read & Write)'
-        }
-        onClick={onToggleDiagrams}
-        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 ${
-          diagActive
-            ? 'border-indigo-500 bg-indigo-600 text-white'
-            : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-500 dark:text-slate-400 hover:text-indigo-600 dark:hover:text-indigo-300 hover:border-indigo-300 dark:hover:border-indigo-700'
-        }`}
-      >
-        <Shapes className="w-3 h-3 shrink-0" />
-        <span>Diagrams</span>
-      </button>
-    </div>
-  );
-};
+function formatScopeTag(scopes?: McpTokenScopes): string {
+  const s = scopes ?? DEFAULT_SCOPES;
+  if (!s.read && !s.write) return 'No access';
+  if (s.read && !s.write) return 'Read';
+  if (s.write && s.diagrams) return 'R&W + Diagrams';
+  if (s.write) return 'Read & Write';
+  return 'Read';
+}
 
 export const McpModal: React.FC<McpModalProps> = ({
   isOpen,
@@ -353,82 +303,120 @@ export const McpModal: React.FC<McpModalProps> = ({
   onSyncMcpBridge,
 }) => {
   const [tokens, setTokens] = useState<McpTokenInfo[]>([]);
-  const [label, setLabel] = useState('Antigravity / OpenCode');
-  const [newScopes, setNewScopes] = useState<McpTokenScopes>(DEFAULT_NEW_SCOPES);
-  const [newLinkMode, setNewLinkMode] = useState<'all' | 'custom'>('all');
+  const [loadedTokensOnce, setLoadedTokensOnce] = useState(false);
+
+  // Master-detail navigation state
+  const [viewMode, setViewMode] = useState<ModalViewMode>('inspect');
+  const [selectedTokenId, setSelectedTokenId] = useState<string | null>(null);
+
+  // Create new connection state (folders/notes checkboxes SHOWN by default)
+  const [newLabel, setNewLabel] = useState('');
+  const [newScopes, setNewScopes] = useState<McpTokenScopes>(DEFAULT_SCOPES);
+  const [newLinkMode, setNewLinkMode] = useState<'custom' | 'all'>('custom');
   const [newAllowedFolderIds, setNewAllowedFolderIds] = useState<string[]>([]);
   const [newAllowedNoteIds, setNewAllowedNoteIds] = useState<string[]>([]);
-  const [selectedClient, setSelectedClient] = useState<McpClientId>('antigravity');
-  const [newlyCreatedToken, setNewlyCreatedToken] = useState<string | null>(null);
-  const [selectedTokenId, setSelectedTokenId] = useState<string | null>(null);
+  const [newFilterQuery, setNewFilterQuery] = useState('');
+  const [creatingToken, setCreatingToken] = useState(false);
+  const [createError, setCreateError] = useState<string | null>(null);
+
+  // Inspect selected connection state
+  const [inspectNameDraft, setInspectNameDraft] = useState('');
+  const [savingName, setSavingName] = useState(false);
+  const [savingScopeOrLinks, setSavingScopeOrLinks] = useState(false);
+  const [inspectError, setInspectError] = useState<string | null>(null);
   const [revealedTokenIds, setRevealedTokenIds] = useState<Record<string, boolean>>({});
+  const [inspectFilterQuery, setInspectFilterQuery] = useState('');
+  const [inspectShowMode, setInspectShowMode] = useState<'all' | 'checked'>('all');
+  const [showClientConfig, setShowClientConfig] = useState(false);
+
+  // Client setup / endpoint check
+  const [selectedClient, setSelectedClient] = useState<McpClientId>('antigravity');
   const [copied, setCopied] = useState<string | null>(null);
-  const [testResult, setTestResult] = useState<string | null>(null);
   const [testing, setTesting] = useState(false);
-  const [syncingBridge, setSyncingBridge] = useState(false);
-  const [editingTokenId, setEditingTokenId] = useState<string | null>(null);
-  const [editLabel, setEditLabel] = useState('');
-  const [editScopes, setEditScopes] = useState<McpTokenScopes>(DEFAULT_NEW_SCOPES);
-  const [editLinkMode, setEditLinkMode] = useState<'all' | 'custom'>('all');
-  const [editAllowedFolderIds, setEditAllowedFolderIds] = useState<string[]>([]);
-  const [editAllowedNoteIds, setEditAllowedNoteIds] = useState<string[]>([]);
-  const [savingToken, setSavingToken] = useState(false);
-  const [tokenEditError, setTokenEditError] = useState<string | null>(null);
-  const [filterQuery, setFilterQuery] = useState('');
-  const [section2ViewFilter, setSection2ViewFilter] = useState<'all' | 'shared' | 'off'>('all');
+  const [testResult, setTestResult] = useState<string | null>(null);
+
+  // Vault overview state
+  const [vaultFilterQuery, setVaultFilterQuery] = useState('');
+  const [vaultViewFilter, setVaultViewFilter] = useState<'all' | 'shared' | 'off'>('all');
   const [collapsedFolderIds, setCollapsedFolderIds] = useState<Record<string, boolean>>({});
+  const [syncingBridge, setSyncingBridge] = useState(false);
 
   const origin =
     typeof window !== 'undefined' ? window.location.origin : 'https://notes.yourdomain.com';
+
   const activeNotes = useMemo(() => notes.filter((n) => !n.deleted), [notes]);
   const activeFolders = useMemo(() => folders.filter((f) => !f.deleted), [folders]);
-  const sharedNotes = useMemo(
-    () => activeNotes.filter((n) => getEffectiveNoteMcpPermission(n) !== 'none'),
-    [activeNotes],
-  );
-  const sharedCount = sharedNotes.length;
-  const sharedReadOnlyCount = useMemo(
-    () => sharedNotes.filter((n) => getEffectiveNoteMcpPermission(n) === 'read').length,
-    [sharedNotes],
-  );
-  const sharedReadWriteCount = useMemo(
-    () => sharedNotes.filter((n) => getEffectiveNoteMcpPermission(n) === 'readwrite').length,
-    [sharedNotes],
-  );
-  const sharedDiagramCount = useMemo(
-    () => sharedNotes.filter((n) => getEffectiveNoteAllowDiagrams(n)).length,
-    [sharedNotes],
-  );
-  const offCount = Math.max(0, activeNotes.length - sharedCount);
   const folderTree = useMemo(
     () => buildFolderTree(activeFolders, activeNotes),
     [activeFolders, activeNotes],
   );
 
+  const sharedNotes = useMemo(
+    () => activeNotes.filter((n) => getEffectiveNoteMcpPermission(n) !== 'none'),
+    [activeNotes],
+  );
+  const sharedCount = sharedNotes.length;
+  const offCount = Math.max(0, activeNotes.length - sharedCount);
+
   const onSyncMcpBridgeRef = useRef(onSyncMcpBridge);
   onSyncMcpBridgeRef.current = onSyncMcpBridge;
 
   useEffect(() => {
-    if (!isOpen || !session) return;
+    if (!isOpen) return;
+    setTestResult(null);
+    setCreateError(null);
+    setInspectError(null);
+
+    if (!session) {
+      setViewMode('vault');
+      setLoadedTokensOnce(true);
+      return;
+    }
+
+    let cancelled = false;
     fetch('/api/mcp-tokens', {
       headers: { Authorization: `Bearer ${session.token}` },
     })
       .then((res) => (res.ok ? res.json() : { tokens: [] }))
       .then((data) => {
+        if (cancelled) return;
         const fetched = (data.tokens ?? []) as McpTokenInfo[];
         setTokens(fetched);
+        setLoadedTokensOnce(true);
         setSelectedTokenId((prev) => {
-          if (prev && fetched.some((t) => t.id === prev && t.token)) return prev;
-          return fetched.find((t) => Boolean(t.token))?.id ?? fetched[0]?.id ?? null;
+          if (prev && fetched.some((t) => t.id === prev)) return prev;
+          return fetched[0]?.id ?? null;
+        });
+        setViewMode((prev) => {
+          if (prev === 'vault' || prev === 'create') {
+            return fetched.length === 0 && prev !== 'vault' ? 'create' : prev;
+          }
+          return fetched.length > 0 ? 'inspect' : 'create';
         });
       })
-      .catch(() => {});
+      .catch(() => {
+        if (!cancelled) setLoadedTokensOnce(true);
+      });
+
+    void onSyncMcpBridgeRef.current();
+
+    return () => {
+      cancelled = true;
+    };
   }, [isOpen, session]);
 
+  const selectedToken = useMemo(
+    () => tokens.find((t) => t.id === selectedTokenId) ?? tokens[0] ?? null,
+    [tokens, selectedTokenId],
+  );
+
   useEffect(() => {
-    if (!isOpen || !session) return;
-    void onSyncMcpBridgeRef.current();
-  }, [isOpen, session]);
+    if (selectedToken) {
+      setInspectNameDraft(selectedToken.label);
+      setInspectError(null);
+      setTestResult(null);
+    }
+  }, [selectedToken?.id, selectedToken?.label]);
 
   if (!isOpen) return null;
 
@@ -446,71 +434,195 @@ export const McpModal: React.FC<McpModalProps> = ({
     return { ...prev, [key]: checked };
   };
 
-  const updateNewScope = (key: keyof McpTokenScopes, checked: boolean) => {
-    setNewScopes((prev) => nextScopeState(prev, key, checked));
-  };
-
-  const updateEditScope = (key: keyof McpTokenScopes, checked: boolean) => {
-    setEditScopes((prev) => nextScopeState(prev, key, checked));
-  };
-
-  const toggleIdsInList = (list: string[], ids: string[]): string[] => {
+  const toggleIdsInList = (list: string[], ids: string[]): { next: string[]; added: boolean } => {
     const allPresent = ids.every((id) => list.includes(id));
     if (allPresent) {
       const removeSet = new Set(ids);
-      return list.filter((id) => !removeSet.has(id));
+      return { next: list.filter((id) => !removeSet.has(id)), added: false };
     }
     const merged = new Set(list);
     for (const id of ids) merged.add(id);
-    return Array.from(merged);
+    return { next: Array.from(merged), added: true };
   };
 
-  const createToken = async (e: React.FormEvent) => {
+  const findTreeNodeById = (
+    nodes: FolderTreeNode[],
+    folderId: string,
+  ): FolderTreeNode | null => {
+    for (const node of nodes) {
+      if (node.folder.id === folderId) return node;
+      const found = findTreeNodeById(node.children, folderId);
+      if (found) return found;
+    }
+    return null;
+  };
+
+  // Ensure any checked folders/notes whose vault MCP permission is 'none' are promoted
+  const promoteVaultPermissionsForSelection = (
+    folderIds: string[],
+    noteIds: string[],
+    scopes: McpTokenScopes,
+  ) => {
+    const perm: McpAccessLevel = scopes.write ? 'readwrite' : 'read';
+    const diag = Boolean(scopes.write && scopes.diagrams);
+    let promoted = false;
+
+    for (const fid of folderIds) {
+      if (fid === '__root__') {
+        const anyRootShared = folderTree.rootNotes.some(
+          (n) => getEffectiveNoteMcpPermission(n) !== 'none',
+        );
+        if (!anyRootShared && folderTree.rootNotes.length > 0) {
+          onSetFolderMcpPermission(null, perm, diag);
+          promoted = true;
+        }
+        continue;
+      }
+      const node = findTreeNodeById(folderTree.roots, fid);
+      if (!node) continue;
+      const stats = getFolderMcpStats(node);
+      if (stats.folderPermission === 'none') {
+        onSetFolderMcpPermission(fid, perm, diag);
+        promoted = true;
+      }
+    }
+
+    const notesToPromote: string[] = [];
+    for (const nid of noteIds) {
+      const note = activeNotes.find((n) => n.id === nid);
+      if (note && getEffectiveNoteMcpPermission(note) === 'none') {
+        notesToPromote.push(nid);
+      }
+    }
+    if (notesToPromote.length > 0) {
+      onSetNotesMcpPermission(notesToPromote, perm, diag);
+      promoted = true;
+    }
+    return promoted;
+  };
+
+  const seedCustomListsFromVault = (): { folderIds: string[]; noteIds: string[] } => {
+    const folderIds: string[] = [];
+    const walk = (node: FolderTreeNode) => {
+      const stats = getFolderMcpStats(node);
+      if (stats.folderPermission !== 'none') {
+        folderIds.push(node.folder.id);
+      }
+      node.children.forEach(walk);
+    };
+    folderTree.roots.forEach(walk);
+
+    const folderSet = new Set(folderIds);
+    const noteIds = sharedNotes
+      .filter((n) => !n.folderId || !folderSet.has(n.folderId))
+      .map((n) => n.id);
+    if (
+      folderTree.rootNotes.length > 0 &&
+      folderTree.rootNotes.every((n) => getEffectiveNoteMcpPermission(n) !== 'none')
+    ) {
+      folderIds.push('__root__');
+    }
+    return { folderIds, noteIds };
+  };
+
+  const copyText = (text: string, id: string) => {
+    navigator.clipboard.writeText(text);
+    setCopied(id);
+    setTimeout(() => setCopied(null), 1600);
+  };
+
+  const handleOpenCreate = () => {
+    setCreateError(null);
+    setNewLabel('');
+    setNewScopes(DEFAULT_SCOPES);
+    setNewLinkMode('custom');
+    setNewAllowedFolderIds([]);
+    setNewAllowedNoteIds([]);
+    setNewFilterQuery('');
+    setViewMode('create');
+  };
+
+  const handleCreateConnection = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!session) return;
-    const res = await fetch('/api/mcp-tokens', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${session.token}`,
-      },
-      body: JSON.stringify({
-        label,
-        scopes: newScopes,
-        allowedFolderIds: newLinkMode === 'custom' ? newAllowedFolderIds : null,
-        allowedNoteIds: newLinkMode === 'custom' ? newAllowedNoteIds : null,
-      }),
-    });
-    if (res.ok) {
+    if (!session || creatingToken) return;
+
+    const cleanLabel = newLabel.trim() || `MCP ${tokens.length + 1}`;
+    if (newLinkMode === 'custom' && newAllowedFolderIds.length === 0 && newAllowedNoteIds.length === 0) {
+      setCreateError('Select at least one folder or note to share with this connection.');
+      return;
+    }
+
+    setCreatingToken(true);
+    setCreateError(null);
+    try {
+      const res = await fetch('/api/mcp-tokens', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${session.token}`,
+        },
+        body: JSON.stringify({
+          label: cleanLabel,
+          scopes: newScopes,
+          allowedFolderIds: newLinkMode === 'custom' ? newAllowedFolderIds : null,
+          allowedNoteIds: newLinkMode === 'custom' ? newAllowedNoteIds : null,
+        }),
+      });
+
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        setCreateError(data.error || 'Could not create MCP connection.');
+        return;
+      }
+
       const data = await res.json();
-      setNewlyCreatedToken(data.token);
       const createdInfo: McpTokenInfo = {
         ...(data.info ?? {}),
         token: data.info?.token ?? data.token,
       };
+
+      if (newLinkMode === 'custom') {
+        promoteVaultPermissionsForSelection(newAllowedFolderIds, newAllowedNoteIds, newScopes);
+      }
+
       setTokens((prev) => [createdInfo, ...prev]);
       setSelectedTokenId(createdInfo.id);
-      setNewLinkMode('all');
-      setNewAllowedFolderIds([]);
-      setNewAllowedNoteIds([]);
+      setRevealedTokenIds((prev) => ({ ...prev, [createdInfo.id]: true }));
+      setViewMode('inspect');
+      setShowClientConfig(false);
       await onSyncMcpBridge();
+    } catch (err) {
+      setCreateError(err instanceof Error ? err.message : 'Failed to create connection');
+    } finally {
+      setCreatingToken(false);
     }
   };
 
-  const toggleTokenScope = async (token: McpTokenInfo, key: keyof McpTokenScopes) => {
-    if (!session) return;
-    const current = token.scopes ?? DEFAULT_NEW_SCOPES;
-    const nextScopes = nextScopeState(current, key, !current[key]);
-
-    const res = await fetch(`/api/mcp-tokens/${token.id}`, {
-      method: 'PATCH',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${session.token}`,
-      },
-      body: JSON.stringify({ scopes: nextScopes }),
-    });
-    if (res.ok) {
+  const patchSelectedToken = async (
+    token: McpTokenInfo,
+    patch: {
+      label?: string;
+      scopes?: McpTokenScopes;
+      allowedFolderIds?: string[] | null;
+      allowedNoteIds?: string[] | null;
+    },
+  ): Promise<boolean> => {
+    if (!session) return false;
+    setInspectError(null);
+    try {
+      const res = await fetch(`/api/mcp-tokens/${token.id}`, {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${session.token}`,
+        },
+        body: JSON.stringify(patch),
+      });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        setInspectError(data.error || 'Could not update connection settings.');
+        return false;
+      }
       const data = await res.json();
       setTokens((prev) =>
         prev.map((t) =>
@@ -518,122 +630,161 @@ export const McpModal: React.FC<McpModalProps> = ({
             ? {
                 ...t,
                 ...(data.info ?? {}),
-                scopes: data.info?.scopes ?? nextScopes,
+                label: data.info?.label ?? patch.label ?? t.label,
+                scopes: data.info?.scopes ?? patch.scopes ?? t.scopes,
+                allowedFolderIds:
+                  patch.allowedFolderIds !== undefined
+                    ? data.info?.allowedFolderIds !== undefined
+                      ? data.info.allowedFolderIds
+                      : patch.allowedFolderIds
+                    : t.allowedFolderIds,
+                allowedNoteIds:
+                  patch.allowedNoteIds !== undefined
+                    ? data.info?.allowedNoteIds !== undefined
+                      ? data.info.allowedNoteIds
+                      : patch.allowedNoteIds
+                    : t.allowedNoteIds,
               }
             : t,
         ),
       );
-      if (editingTokenId === token.id) {
-        setEditScopes(data.info?.scopes ?? nextScopes);
-      }
+      return true;
+    } catch (err) {
+      setInspectError(err instanceof Error ? err.message : 'Failed to save changes.');
+      return false;
     }
   };
 
-  const revokeToken = async (id: string) => {
+  const handleSaveName = async () => {
+    if (!selectedToken) return;
+    const clean = inspectNameDraft.trim();
+    if (!clean) {
+      setInspectError('Connection name cannot be empty.');
+      return;
+    }
+    setSavingName(true);
+    try {
+      await patchSelectedToken(selectedToken, { label: clean });
+    } finally {
+      setSavingName(false);
+    }
+  };
+
+  const handleToggleInspectScope = async (key: keyof McpTokenScopes) => {
+    if (!selectedToken || savingScopeOrLinks) return;
+    const current = selectedToken.scopes ?? DEFAULT_SCOPES;
+    const next = nextScopeState(current, key, !current[key]);
+    setSavingScopeOrLinks(true);
+    try {
+      await patchSelectedToken(selectedToken, { scopes: next });
+    } finally {
+      setSavingScopeOrLinks(false);
+    }
+  };
+
+  const handleSwitchInspectScopeMode = async (mode: 'custom' | 'all') => {
+    if (!selectedToken || savingScopeOrLinks) return;
+    const currentlyScoped = isMcpTokenScoped(selectedToken);
+    if ((mode === 'custom') === currentlyScoped) return;
+
+    setSavingScopeOrLinks(true);
+    try {
+      if (mode === 'all') {
+        await patchSelectedToken(selectedToken, {
+          allowedFolderIds: null,
+          allowedNoteIds: null,
+        });
+      } else {
+        const seeded = seedCustomListsFromVault();
+        await patchSelectedToken(selectedToken, {
+          allowedFolderIds: seeded.folderIds,
+          allowedNoteIds: seeded.noteIds,
+        });
+      }
+    } finally {
+      setSavingScopeOrLinks(false);
+    }
+  };
+
+  const handleToggleInspectFolders = async (subtreeIds: string[]) => {
+    if (!selectedToken || savingScopeOrLinks) return;
+    const scopes = selectedToken.scopes ?? DEFAULT_SCOPES;
+    const baseFolders = isMcpTokenScoped(selectedToken)
+      ? (selectedToken.allowedFolderIds ?? [])
+      : seedCustomListsFromVault().folderIds;
+    const baseNotes = isMcpTokenScoped(selectedToken)
+      ? (selectedToken.allowedNoteIds ?? [])
+      : seedCustomListsFromVault().noteIds;
+
+    const { next: nextFolderIds, added } = toggleIdsInList(baseFolders, subtreeIds);
+    setSavingScopeOrLinks(true);
+    try {
+      const ok = await patchSelectedToken(selectedToken, {
+        allowedFolderIds: nextFolderIds,
+        allowedNoteIds: baseNotes,
+      });
+      if (ok && added) {
+        const promoted = promoteVaultPermissionsForSelection(subtreeIds, [], scopes);
+        if (promoted) {
+          await onSyncMcpBridge();
+        }
+      }
+    } finally {
+      setSavingScopeOrLinks(false);
+    }
+  };
+
+  const handleToggleInspectNote = async (noteId: string) => {
+    if (!selectedToken || savingScopeOrLinks) return;
+    const scopes = selectedToken.scopes ?? DEFAULT_SCOPES;
+    const baseFolders = isMcpTokenScoped(selectedToken)
+      ? (selectedToken.allowedFolderIds ?? [])
+      : seedCustomListsFromVault().folderIds;
+    const baseNotes = isMcpTokenScoped(selectedToken)
+      ? (selectedToken.allowedNoteIds ?? [])
+      : seedCustomListsFromVault().noteIds;
+
+    const { next: nextNoteIds, added } = toggleIdsInList(baseNotes, [noteId]);
+    setSavingScopeOrLinks(true);
+    try {
+      const ok = await patchSelectedToken(selectedToken, {
+        allowedFolderIds: baseFolders,
+        allowedNoteIds: nextNoteIds,
+      });
+      if (ok && added) {
+        const promoted = promoteVaultPermissionsForSelection([], [noteId], scopes);
+        if (promoted) {
+          await onSyncMcpBridge();
+        }
+      }
+    } finally {
+      setSavingScopeOrLinks(false);
+    }
+  };
+
+  const handleRevokeToken = async (id: string) => {
     if (!session) return;
     const res = await fetch(`/api/mcp-tokens/${id}`, {
       method: 'DELETE',
       headers: { Authorization: `Bearer ${session.token}` },
     });
     if (res.ok) {
-      setTokens((prev) => prev.filter((t) => t.id !== id));
-      if (editingTokenId === id) {
-        setEditingTokenId(null);
-      }
+      const remaining = tokens.filter((t) => t.id !== id);
+      setTokens(remaining);
       if (selectedTokenId === id) {
-        setSelectedTokenId(null);
+        const nextSelected = remaining[0]?.id ?? null;
+        setSelectedTokenId(nextSelected);
+        if (!nextSelected) {
+          setViewMode('create');
+        }
       }
     }
   };
-
-  const startEditingToken = (token: McpTokenInfo) => {
-    setEditingTokenId(token.id);
-    setEditLabel(token.label);
-    setEditScopes(token.scopes ?? DEFAULT_NEW_SCOPES);
-    const scoped = isMcpTokenScoped(token);
-    setEditLinkMode(scoped ? 'custom' : 'all');
-    setEditAllowedFolderIds(token.allowedFolderIds ?? []);
-    setEditAllowedNoteIds(token.allowedNoteIds ?? []);
-    setTokenEditError(null);
-  };
-
-  const saveTokenChanges = async (id: string) => {
-    if (!session) return;
-    const nextLabel = editLabel.trim();
-    if (!nextLabel) {
-      setTokenEditError('Connection name cannot be empty.');
-      return;
-    }
-    setSavingToken(true);
-    setTokenEditError(null);
-    try {
-      const nextAllowedFolderIds = editLinkMode === 'custom' ? editAllowedFolderIds : null;
-      const nextAllowedNoteIds = editLinkMode === 'custom' ? editAllowedNoteIds : null;
-      const res = await fetch(`/api/mcp-tokens/${id}`, {
-        method: 'PATCH',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${session.token}`,
-        },
-        body: JSON.stringify({
-          label: nextLabel,
-          scopes: editScopes,
-          allowedFolderIds: nextAllowedFolderIds,
-          allowedNoteIds: nextAllowedNoteIds,
-        }),
-      });
-      if (!res.ok) {
-        setTokenEditError('Failed to save MCP connection settings.');
-        return;
-      }
-      const data = await res.json();
-      setTokens((prev) =>
-        prev.map((t) =>
-          t.id === id
-            ? {
-                ...t,
-                ...(data.info ?? {}),
-                label: data.info?.label ?? nextLabel,
-                scopes: data.info?.scopes ?? editScopes,
-                allowedFolderIds:
-                  data.info?.allowedFolderIds !== undefined
-                    ? data.info.allowedFolderIds
-                    : nextAllowedFolderIds,
-                allowedNoteIds:
-                  data.info?.allowedNoteIds !== undefined
-                    ? data.info.allowedNoteIds
-                    : nextAllowedNoteIds,
-              }
-            : t,
-        ),
-      );
-      setEditingTokenId(null);
-      await onSyncMcpBridge();
-    } finally {
-      setSavingToken(false);
-    }
-  };
-
-  const handleSyncBridge = async () => {
-    setSyncingBridge(true);
-    try {
-      const count = await onSyncMcpBridge();
-      setTestResult(`Synced ${count} MCP-shared note(s) and folder permissions to the bridge.`);
-    } finally {
-      setSyncingBridge(false);
-    }
-  };
-
-  const selectedTokenObj =
-    tokens.find((t) => t.id === selectedTokenId) ?? tokens.find((t) => Boolean(t.token)) ?? null;
-  const activeTokenSecret = selectedTokenObj?.token || newlyCreatedToken || null;
 
   const handleTestConnection = async () => {
-    const tokenToTest = activeTokenSecret;
+    const tokenToTest = selectedToken?.token;
     if (!tokenToTest) {
-      setTestResult(
-        'Generate an MCP token above first (or select a saved token) to run a live JSON-RPC check.',
-      );
+      setTestResult('Select or create a connection with a visible token to test the endpoint.');
       return;
     }
     setTesting(true);
@@ -651,8 +802,7 @@ export const McpModal: React.FC<McpModalProps> = ({
       const data = await res.json();
       if (data.result?.tools) {
         const names = (data.result.tools as Array<{ name: string }>).map((t) => t.name).join(', ');
-        const tokenLabel = selectedTokenObj ? ` (${selectedTokenObj.label})` : '';
-        setTestResult(`MCP endpoint ready${tokenLabel} · Permitted tools: ${names || 'none'}`);
+        setTestResult(`Connected (${selectedToken.label}) · Tools: ${names || 'none'}`);
       } else {
         setTestResult(data.error?.message || 'Unexpected MCP response');
       }
@@ -663,7 +813,17 @@ export const McpModal: React.FC<McpModalProps> = ({
     }
   };
 
-  const applyAllPermission = (permission: McpAccessLevel) => {
+  const handleSyncBridge = async () => {
+    setSyncingBridge(true);
+    try {
+      const count = await onSyncMcpBridge();
+      setTestResult(`Synced ${count} shared note(s) to the MCP bridge.`);
+    } finally {
+      setSyncingBridge(false);
+    }
+  };
+
+  const applyAllVaultPermission = (permission: McpAccessLevel) => {
     for (const rootNode of folderTree.roots) {
       onSetFolderMcpPermission(rootNode.folder.id, permission, false);
     }
@@ -673,180 +833,150 @@ export const McpModal: React.FC<McpModalProps> = ({
     }
   };
 
-  const tokenDisplay = activeTokenSecret || '<YOUR_MCP_TOKEN>';
+  const activeTokenDisplay = selectedToken?.token || '<YOUR_MCP_TOKEN>';
   const activePreset = MCP_PRESETS.find((p) => p.id === selectedClient) ?? MCP_PRESETS[0];
-  const generatedConfig = activePreset.buildConfig(origin, tokenDisplay);
+  const generatedConfig = activePreset.buildConfig(origin, activeTokenDisplay);
 
-  const copyText = (text: string, id: string) => {
-    navigator.clipboard.writeText(text);
-    setCopied(id);
-    setTimeout(() => setCopied(null), 1600);
-  };
+  const filterMatchesText = (text: string, q: string) =>
+    !q.trim() || text.toLowerCase().includes(q.trim().toLowerCase());
 
-  const normalizedFilter = filterQuery.trim().toLowerCase();
+  // Reusable clean checkbox picker tree (used in Create + Inspect modes)
+  const renderConnectionAccessTree = (opts: {
+    mode: 'create' | 'inspect';
+    scoped: boolean;
+    selectedFolderIds: string[];
+    selectedNoteIds: string[];
+    query: string;
+    showCheckedOnly?: boolean;
+    onToggleFolders: (subtreeIds: string[]) => void;
+    onToggleNote: (noteId: string) => void;
+    disabled?: boolean;
+  }) => {
+    const q = opts.query.trim().toLowerCase();
 
-  const noteMatchesViewFilter = (n: NoteItem): boolean => {
-    const perm = getEffectiveNoteMcpPermission(n);
-    if (section2ViewFilter === 'shared') return perm !== 'none';
-    if (section2ViewFilter === 'off') return perm === 'none';
-    return true;
-  };
+    const nodeHasCheckedOrMatches = (node: FolderTreeNode): boolean => {
+      const folderChecked = opts.scoped
+        ? opts.selectedFolderIds.includes(node.folder.id)
+        : getFolderMcpStats(node).folderPermission !== 'none';
+      const anyNoteChecked = node.notes.some((n) =>
+        opts.scoped
+          ? folderChecked || opts.selectedNoteIds.includes(n.id)
+          : getEffectiveNoteMcpPermission(n) !== 'none',
+      );
+      const anyChildMatches = node.children.some(nodeHasCheckedOrMatches);
 
-  const matchesTreeNode = (node: FolderTreeNode): boolean => {
-    const stats = getFolderMcpStats(node);
-    const folderMatchesView =
-      section2ViewFilter === 'all' ||
-      (section2ViewFilter === 'shared' && stats.folderPermission !== 'none') ||
-      (section2ViewFilter === 'off' && stats.folderPermission === 'none');
-    const anyChildMatches = node.children.some(matchesTreeNode);
-    const anyNoteMatchesView = node.notes.some(noteMatchesViewFilter);
-
-    if (!folderMatchesView && !anyChildMatches && !anyNoteMatchesView) {
-      return false;
-    }
-
-    if (!normalizedFilter) return true;
-    const folderMatchesSearch = node.folder.name.toLowerCase().includes(normalizedFilter);
-    const noteMatchesSearchAndView = node.notes.some(
-      (n) =>
-        noteMatchesViewFilter(n) &&
-        (n.title || 'Untitled Note').toLowerCase().includes(normalizedFilter),
-    );
-    if (folderMatchesSearch && (folderMatchesView || anyNoteMatchesView)) return true;
-    if (noteMatchesSearchAndView) return true;
-    return anyChildMatches;
-  };
-
-  const toggleFolderCollapsed = (id: string) => {
-    setCollapsedFolderIds((prev) => ({ ...prev, [id]: !prev[id] }));
-  };
-
-  const allCollapsibleFolderIds = [
-    ...activeFolders.map((f) => f.id),
-    ...(folderTree.rootNotes.length > 0 ? ['__root__'] : []),
-  ];
-  const areAnyFoldersExpanded = allCollapsibleFolderIds.some((id) => !collapsedFolderIds[id]);
-  const toggleExpandCollapseAll = () => {
-    if (areAnyFoldersExpanded) {
-      const next: Record<string, boolean> = {};
-      for (const id of allCollapsibleFolderIds) next[id] = true;
-      setCollapsedFolderIds(next);
-    } else {
-      setCollapsedFolderIds({});
-    }
-  };
-
-  const formatPermissionChip = (perm: McpAccessLevel, allowDiagrams: boolean) => {
-    if (perm === 'none') {
-      return {
-        label: 'Off',
-        className: 'text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/50 border-amber-200 dark:border-amber-800',
-      };
-    }
-    if (perm === 'read') {
-      return {
-        label: 'Read',
-        className: 'text-sky-700 dark:text-sky-300 bg-sky-50 dark:bg-sky-950/50 border-sky-200 dark:border-sky-800',
-      };
-    }
-    if (allowDiagrams) {
-      return {
-        label: 'R&W + Diagrams',
-        className: 'text-indigo-700 dark:text-indigo-300 bg-indigo-50 dark:bg-indigo-950/50 border-indigo-200 dark:border-indigo-800',
-      };
-    }
-    return {
-      label: 'Read & Write',
-      className: 'text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/50 border-emerald-200 dark:border-emerald-800',
+      if (opts.showCheckedOnly && !folderChecked && !anyNoteChecked && !anyChildMatches) {
+        return false;
+      }
+      if (!q) return true;
+      if (node.folder.name.toLowerCase().includes(q)) return true;
+      if (node.notes.some((n) => (n.title || 'Untitled Note').toLowerCase().includes(q))) {
+        return true;
+      }
+      return anyChildMatches;
     };
-  };
 
-  const renderTokenLinksPicker = (
-    selectedFolderIds: string[],
-    selectedNoteIds: string[],
-    onToggleFolders: (ids: string[]) => void,
-    onToggleNote: (noteId: string) => void,
-    pickerScopeLabel: string,
-  ) => {
-    const renderPickerFolderNode = (node: FolderTreeNode, depth = 0): React.ReactNode => {
+    const renderFolderNode = (node: FolderTreeNode, depth = 0): React.ReactNode => {
+      if (!nodeHasCheckedOrMatches(node)) return null;
       const stats = getFolderMcpStats(node);
       const colorMeta = FOLDER_COLORS[node.folder.color ?? 'indigo'] ?? FOLDER_COLORS.indigo;
-      const folderChecked = selectedFolderIds.includes(node.folder.id);
       const subtreeIds = collectFolderSubtreeIds(node);
-      const permBadge = formatPermissionChip(stats.folderPermission, stats.folderAllowDiagrams);
-      const padLeft = ['pl-2.5', 'pl-6', 'pl-10', 'pl-14'][Math.min(depth, 3)];
+      const folderChecked = opts.scoped
+        ? opts.selectedFolderIds.includes(node.folder.id)
+        : stats.folderPermission !== 'none';
+      const folderAccessVal = toAccessDropdownValue(stats.folderPermission, stats.folderAllowDiagrams);
+      const folderMatchesSearch = !q || node.folder.name.toLowerCase().includes(q);
+      const visibleNotes = node.notes.filter((n) => {
+        const noteChecked = folderChecked || (opts.scoped
+          ? opts.selectedNoteIds.includes(n.id)
+          : getEffectiveNoteMcpPermission(n) !== 'none');
+        if (opts.showCheckedOnly && !noteChecked) return false;
+        if (folderMatchesSearch) return true;
+        return (n.title || 'Untitled Note').toLowerCase().includes(q);
+      });
+
+      const padLeft = ['pl-3', 'pl-7', 'pl-11', 'pl-14'][Math.min(depth, 3)];
       const notePadLeft = ['pl-8', 'pl-12', 'pl-16', 'pl-20'][Math.min(depth, 3)];
 
       return (
         <div key={node.folder.id}>
           <div
-            className={`flex flex-wrap items-center justify-between gap-2 pr-2.5 py-1.5 bg-slate-50/70 dark:bg-slate-900/50 ${padLeft}`}
+            className={`flex items-center justify-between gap-2 pr-3 py-2 transition-colors ${padLeft} ${
+              folderChecked
+                ? 'bg-indigo-50/45 dark:bg-indigo-950/20'
+                : 'hover:bg-slate-50 dark:hover:bg-slate-900/50'
+            }`}
           >
-            <label className="flex items-center gap-2 min-w-0 cursor-pointer">
+            <label className="flex items-center gap-2 min-w-0 flex-1 cursor-pointer">
               <input
                 type="checkbox"
                 checked={folderChecked}
-                onChange={() => onToggleFolders(subtreeIds)}
-                aria-label={`Link folder ${node.folder.name} for ${pickerScopeLabel}`}
-                className="h-3.5 w-3.5 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500 shrink-0"
+                disabled={opts.disabled || !opts.scoped}
+                onChange={() => opts.onToggleFolders(subtreeIds)}
+                aria-label={`Share folder ${node.folder.name}`}
+                className="h-3.5 w-3.5 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500 disabled:opacity-50 shrink-0"
               />
               <VaultIcon
                 icon={node.folder.icon}
                 kind="folder"
                 isOpen={true}
-                className={`w-3.5 h-3.5 shrink-0 ${colorMeta.iconClass}`}
+                className={`w-4 h-4 shrink-0 ${colorMeta.iconClass}`}
               />
               <span className="text-xs font-medium text-slate-800 dark:text-slate-100 truncate">
                 {node.folder.name}
               </span>
+              {node.notes.length > 0 && (
+                <span className="text-[11px] text-slate-400 dark:text-slate-500 tabular-nums shrink-0">
+                  ({node.notes.length})
+                </span>
+              )}
             </label>
 
-            <div className="flex items-center gap-1.5 shrink-0">
-              <span
-                className={`px-1.5 py-0.5 rounded border text-[10px] font-medium whitespace-nowrap ${permBadge.className}`}
+            {opts.mode === 'inspect' && (folderChecked || stats.folderPermission !== 'none') && (
+              <select
+                aria-label={`Access level for folder ${node.folder.name}`}
+                value={folderAccessVal}
+                onChange={(e) => {
+                  const next = fromAccessDropdownValue(e.target.value as AccessDropdownValue);
+                  onSetFolderMcpPermission(node.folder.id, next.permission, next.allowDiagrams);
+                  void onSyncMcpBridge();
+                }}
+                className="px-2 py-0.5 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-[11px] text-slate-700 dark:text-slate-200 shrink-0"
               >
-                {permBadge.label}
-              </span>
-              {stats.folderPermission === 'none' && (
-                <>
-                  <button
-                    type="button"
-                    onClick={() => onSetFolderMcpPermission(node.folder.id, 'read', false)}
-                    className="px-1.5 py-0.5 rounded border border-sky-200 dark:border-sky-800 text-[10px] font-medium text-sky-700 dark:text-sky-300 hover:bg-sky-50 dark:hover:bg-sky-950/60 whitespace-nowrap"
-                  >
-                    Share Read
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => onSetFolderMcpPermission(node.folder.id, 'readwrite', false)}
-                    className="px-1.5 py-0.5 rounded border border-emerald-200 dark:border-emerald-800 text-[10px] font-medium text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-950/60 whitespace-nowrap"
-                  >
-                    Share R&amp;W
-                  </button>
-                </>
-              )}
-            </div>
+                <option value="read">Read Only</option>
+                <option value="readwrite">Read &amp; Write</option>
+                <option value="readwrite_diagrams">R&amp;W + Diagrams</option>
+                <option value="none">Vault: Off</option>
+              </select>
+            )}
           </div>
 
-          {node.notes.map((n) => {
+          {visibleNotes.map((n) => {
             const notePerm = getEffectiveNoteMcpPermission(n);
             const noteDiag = getEffectiveNoteAllowDiagrams(n);
-            const notePermBadge = formatPermissionChip(notePerm, noteDiag);
+            const noteAccessVal = toAccessDropdownValue(notePerm, noteDiag);
             const noteColorMeta = n.color ? FOLDER_COLORS[n.color] : null;
             const titleText = n.title || 'Untitled Note';
-            const checked = folderChecked || selectedNoteIds.includes(n.id);
+            const noteChecked = opts.scoped
+              ? folderChecked || opts.selectedNoteIds.includes(n.id)
+              : notePerm !== 'none';
+
             return (
               <div
                 key={n.id}
-                className={`flex flex-wrap items-center justify-between gap-2 pr-2.5 py-1 text-[11px] ${notePadLeft}`}
+                className={`flex items-center justify-between gap-2 pr-3 py-1.5 text-xs ${notePadLeft} ${
+                  noteChecked
+                    ? 'bg-indigo-50/20 dark:bg-indigo-950/10'
+                    : 'hover:bg-slate-50 dark:hover:bg-slate-900/40'
+                }`}
               >
-                <label className="flex items-center gap-2 min-w-0 cursor-pointer">
+                <label className="flex items-center gap-2 min-w-0 flex-1 cursor-pointer">
                   <input
                     type="checkbox"
-                    checked={checked}
-                    disabled={folderChecked}
-                    onChange={() => onToggleNote(n.id)}
-                    aria-label={`Link note ${titleText} for ${pickerScopeLabel}`}
+                    checked={noteChecked}
+                    disabled={opts.disabled || !opts.scoped || folderChecked}
+                    onChange={() => opts.onToggleNote(n.id)}
+                    aria-label={`Share note ${titleText}`}
                     className="h-3.5 w-3.5 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500 disabled:opacity-50 shrink-0"
                   />
                   <VaultIcon
@@ -857,80 +987,115 @@ export const McpModal: React.FC<McpModalProps> = ({
                     }`}
                   />
                   <span className="text-slate-700 dark:text-slate-200 truncate">{titleText}</span>
-                  {folderChecked && (
+                  {folderChecked && opts.scoped && (
                     <span className="text-[10px] text-slate-400 dark:text-slate-500 shrink-0">
-                      (via folder)
+                      via folder
                     </span>
                   )}
                 </label>
 
-                <div className="flex items-center gap-1.5 shrink-0">
-                  <span
-                    className={`px-1.5 py-0.5 rounded border text-[10px] font-medium whitespace-nowrap ${notePermBadge.className}`}
+                {opts.mode === 'inspect' && (noteChecked || notePerm !== 'none') && (
+                  <select
+                    aria-label={`Access level for note ${titleText}`}
+                    value={noteAccessVal}
+                    onChange={(e) => {
+                      const next = fromAccessDropdownValue(e.target.value as AccessDropdownValue);
+                      onSetNotesMcpPermission([n.id], next.permission, next.allowDiagrams);
+                      void onSyncMcpBridge();
+                    }}
+                    className="px-2 py-0.5 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-[11px] text-slate-700 dark:text-slate-200 shrink-0"
                   >
-                    {notePermBadge.label}
-                  </span>
-                  {notePerm === 'none' && (
-                    <button
-                      type="button"
-                      onClick={() => onSetNotesMcpPermission([n.id], 'read', false)}
-                      className="px-1.5 py-0.5 rounded border border-sky-200 dark:border-sky-800 text-[10px] font-medium text-sky-700 dark:text-sky-300 hover:bg-sky-50 dark:hover:bg-sky-950/60 whitespace-nowrap"
-                    >
-                      Share Read
-                    </button>
-                  )}
-                </div>
+                    <option value="read">Read Only</option>
+                    <option value="readwrite">Read &amp; Write</option>
+                    <option value="readwrite_diagrams">R&amp;W + Diagrams</option>
+                    <option value="none">Vault: Off</option>
+                  </select>
+                )}
               </div>
             );
           })}
 
-          {node.children.map((child) => renderPickerFolderNode(child, depth + 1))}
+          {node.children.map((child) => renderFolderNode(child, depth + 1))}
         </div>
       );
     };
 
-    const rootFolderChecked = selectedFolderIds.includes('__root__');
+    const rootNotesVisible = folderTree.rootNotes.filter((n) => {
+      const rootChecked = opts.scoped
+        ? opts.selectedFolderIds.includes('__root__')
+        : folderTree.rootNotes.some((rn) => getEffectiveNoteMcpPermission(rn) !== 'none');
+      const noteChecked =
+        rootChecked ||
+        (opts.scoped
+          ? opts.selectedNoteIds.includes(n.id)
+          : getEffectiveNoteMcpPermission(n) !== 'none');
+      if (opts.showCheckedOnly && !noteChecked) return false;
+      return filterMatchesText(n.title || 'Untitled Note', q) || filterMatchesText('Root (Unfiled)', q);
+    });
+
+    const rootFolderChecked = opts.scoped
+      ? opts.selectedFolderIds.includes('__root__')
+      : folderTree.rootNotes.some((n) => getEffectiveNoteMcpPermission(n) !== 'none');
+
+    const anyRendered =
+      folderTree.roots.some(nodeHasCheckedOrMatches) || rootNotesVisible.length > 0;
 
     return (
-      <div className="max-h-48 overflow-y-auto divide-y divide-slate-200 dark:divide-slate-800 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950">
-        {folderTree.roots.map((rootNode) => renderPickerFolderNode(rootNode, 0))}
+      <div className="max-h-64 overflow-y-auto divide-y divide-slate-200/80 dark:divide-slate-800 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950">
+        {folderTree.roots.map((rootNode) => renderFolderNode(rootNode, 0))}
 
-        {folderTree.rootNotes.length > 0 && (
+        {rootNotesVisible.length > 0 && (
           <div>
-            <div className="flex flex-wrap items-center justify-between gap-2 pl-2.5 pr-2.5 py-1.5 bg-slate-50/70 dark:bg-slate-900/50">
-              <label className="flex items-center gap-2 min-w-0 cursor-pointer">
+            <div
+              className={`flex items-center justify-between gap-2 px-3 py-2 ${
+                rootFolderChecked
+                  ? 'bg-indigo-50/45 dark:bg-indigo-950/20'
+                  : 'hover:bg-slate-50 dark:hover:bg-slate-900/50'
+              }`}
+            >
+              <label className="flex items-center gap-2 min-w-0 flex-1 cursor-pointer">
                 <input
                   type="checkbox"
                   checked={rootFolderChecked}
-                  onChange={() => onToggleFolders(['__root__'])}
-                  aria-label={`Link folder Root (Unfiled) for ${pickerScopeLabel}`}
-                  className="h-3.5 w-3.5 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500 shrink-0"
+                  disabled={opts.disabled || !opts.scoped}
+                  onChange={() => opts.onToggleFolders(['__root__'])}
+                  aria-label="Share folder Root (Unfiled)"
+                  className="h-3.5 w-3.5 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500 disabled:opacity-50 shrink-0"
                 />
-                <VaultIcon kind="folder" isOpen={true} className="w-3.5 h-3.5 shrink-0 text-slate-400" />
+                <VaultIcon kind="folder" isOpen={true} className="w-4 h-4 shrink-0 text-slate-400" />
                 <span className="text-xs font-medium text-slate-700 dark:text-slate-200 truncate">
                   Root (Unfiled)
                 </span>
+                <span className="text-[11px] text-slate-400 dark:text-slate-500 tabular-nums shrink-0">
+                  ({folderTree.rootNotes.length})
+                </span>
               </label>
             </div>
-            {folderTree.rootNotes.map((n) => {
+            {rootNotesVisible.map((n) => {
               const notePerm = getEffectiveNoteMcpPermission(n);
               const noteDiag = getEffectiveNoteAllowDiagrams(n);
-              const notePermBadge = formatPermissionChip(notePerm, noteDiag);
+              const noteAccessVal = toAccessDropdownValue(notePerm, noteDiag);
               const noteColorMeta = n.color ? FOLDER_COLORS[n.color] : null;
               const titleText = n.title || 'Untitled Note';
-              const checked = rootFolderChecked || selectedNoteIds.includes(n.id);
+              const noteChecked = opts.scoped
+                ? rootFolderChecked || opts.selectedNoteIds.includes(n.id)
+                : notePerm !== 'none';
               return (
                 <div
                   key={n.id}
-                  className="flex flex-wrap items-center justify-between gap-2 pl-8 pr-2.5 py-1 text-[11px]"
+                  className={`flex items-center justify-between gap-2 pl-8 pr-3 py-1.5 text-xs ${
+                    noteChecked
+                      ? 'bg-indigo-50/20 dark:bg-indigo-950/10'
+                      : 'hover:bg-slate-50 dark:hover:bg-slate-900/40'
+                  }`}
                 >
-                  <label className="flex items-center gap-2 min-w-0 cursor-pointer">
+                  <label className="flex items-center gap-2 min-w-0 flex-1 cursor-pointer">
                     <input
                       type="checkbox"
-                      checked={checked}
-                      disabled={rootFolderChecked}
-                      onChange={() => onToggleNote(n.id)}
-                      aria-label={`Link note ${titleText} for ${pickerScopeLabel}`}
+                      checked={noteChecked}
+                      disabled={opts.disabled || !opts.scoped || rootFolderChecked}
+                      onChange={() => opts.onToggleNote(n.id)}
+                      aria-label={`Share note ${titleText}`}
                       className="h-3.5 w-3.5 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500 disabled:opacity-50 shrink-0"
                     />
                     <VaultIcon
@@ -941,119 +1106,115 @@ export const McpModal: React.FC<McpModalProps> = ({
                       }`}
                     />
                     <span className="text-slate-700 dark:text-slate-200 truncate">{titleText}</span>
-                    {rootFolderChecked && (
+                    {rootFolderChecked && opts.scoped && (
                       <span className="text-[10px] text-slate-400 dark:text-slate-500 shrink-0">
-                        (via folder)
+                        via folder
                       </span>
                     )}
                   </label>
-                  <div className="flex items-center gap-1.5 shrink-0">
-                    <span
-                      className={`px-1.5 py-0.5 rounded border text-[10px] font-medium whitespace-nowrap ${notePermBadge.className}`}
+
+                  {opts.mode === 'inspect' && (noteChecked || notePerm !== 'none') && (
+                    <select
+                      aria-label={`Access level for note ${titleText}`}
+                      value={noteAccessVal}
+                      onChange={(e) => {
+                        const next = fromAccessDropdownValue(e.target.value as AccessDropdownValue);
+                        onSetNotesMcpPermission([n.id], next.permission, next.allowDiagrams);
+                        void onSyncMcpBridge();
+                      }}
+                      className="px-2 py-0.5 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-[11px] text-slate-700 dark:text-slate-200 shrink-0"
                     >
-                      {notePermBadge.label}
-                    </span>
-                    {notePerm === 'none' && (
-                      <button
-                        type="button"
-                        onClick={() => onSetNotesMcpPermission([n.id], 'read', false)}
-                        className="px-1.5 py-0.5 rounded border border-sky-200 dark:border-sky-800 text-[10px] font-medium text-sky-700 dark:text-sky-300 hover:bg-sky-50 dark:hover:bg-sky-950/60 whitespace-nowrap"
-                      >
-                        Share Read
-                      </button>
-                    )}
-                  </div>
+                      <option value="read">Read Only</option>
+                      <option value="readwrite">Read &amp; Write</option>
+                      <option value="readwrite_diagrams">R&amp;W + Diagrams</option>
+                      <option value="none">Vault: Off</option>
+                    </select>
+                  )}
                 </div>
               );
             })}
           </div>
         )}
 
-        {activeFolders.length === 0 && activeNotes.length === 0 && (
-          <div className="px-3 py-3 text-[11px] text-center text-slate-400">
-            No folders or notes in your vault yet.
+        {!anyRendered && (
+          <div className="px-4 py-6 text-xs text-center text-slate-400">
+            {activeFolders.length === 0 && activeNotes.length === 0
+              ? 'No folders or notes in your vault yet.'
+              : opts.showCheckedOnly
+                ? 'No folders or notes selected for this connection yet. Switch to "All" to select items.'
+                : 'No folders or notes match your search.'}
           </div>
         )}
       </div>
     );
   };
 
-  const renderLinkedTokensText = (matchingTokens: McpTokenInfo[]) => {
-    if (!session || tokens.length === 0) return null;
-    if (matchingTokens.length === 0) {
-      return (
-        <span
-          title="No active MCP tokens are currently linked to this item"
-          className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-amber-200 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/50 text-[10px] font-medium text-amber-700 dark:text-amber-300 shrink-0"
-        >
-          No tokens linked
-        </span>
-      );
-    }
-    const labels = matchingTokens.map((t) => t.label);
-    const preview =
-      labels.length <= 2 ? labels.join(', ') : `${labels.slice(0, 2).join(', ')} +${labels.length - 2}`;
-    return (
-      <span
-        title={`Accessible by MCP tokens: ${labels.join(', ')}`}
-        className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-indigo-200/80 dark:border-indigo-800/70 bg-indigo-50/80 dark:bg-indigo-950/50 text-[10px] font-medium text-indigo-700 dark:text-indigo-300 max-w-[200px] truncate shrink-0"
-      >
-        <Link2 className="w-2.5 h-2.5 shrink-0" />
-        <span className="truncate">{preview}</span>
-      </span>
+  // Vault Access Overview helpers
+  const normalizedVaultFilter = vaultFilterQuery.trim().toLowerCase();
+  const noteMatchesVaultFilter = (n: NoteItem): boolean => {
+    const perm = getEffectiveNoteMcpPermission(n);
+    if (vaultViewFilter === 'shared') return perm !== 'none';
+    if (vaultViewFilter === 'off') return perm === 'none';
+    return true;
+  };
+  const matchesVaultTreeNode = (node: FolderTreeNode): boolean => {
+    const stats = getFolderMcpStats(node);
+    const folderMatchesView =
+      vaultViewFilter === 'all' ||
+      (vaultViewFilter === 'shared' && stats.folderPermission !== 'none') ||
+      (vaultViewFilter === 'off' && stats.folderPermission === 'none');
+    const anyChild = node.children.some(matchesVaultTreeNode);
+    const anyNote = node.notes.some(noteMatchesVaultFilter);
+    if (!folderMatchesView && !anyChild && !anyNote) return false;
+    if (!normalizedVaultFilter) return true;
+    const folderHit = node.folder.name.toLowerCase().includes(normalizedVaultFilter);
+    const noteHit = node.notes.some(
+      (n) =>
+        noteMatchesVaultFilter(n) &&
+        (n.title || 'Untitled Note').toLowerCase().includes(normalizedVaultFilter),
     );
+    if (folderHit && (folderMatchesView || anyNote)) return true;
+    if (noteHit) return true;
+    return anyChild;
   };
 
-  const getRowAccentClass = (perm: McpAccessLevel, isFolder: boolean) => {
-    if (perm === 'readwrite') {
-      return isFolder
-        ? 'border-l-4 border-l-emerald-500 bg-emerald-50/45 dark:bg-emerald-950/20 hover:bg-emerald-50/75 dark:hover:bg-emerald-950/35'
-        : 'border-l-4 border-l-emerald-500/80 bg-emerald-50/25 dark:bg-emerald-950/10 hover:bg-emerald-50/50 dark:hover:bg-emerald-950/25';
-    }
-    if (perm === 'read') {
-      return isFolder
-        ? 'border-l-4 border-l-sky-500 bg-sky-50/45 dark:bg-sky-950/20 hover:bg-sky-50/75 dark:hover:bg-sky-950/35'
-        : 'border-l-4 border-l-sky-500/80 bg-sky-50/25 dark:bg-sky-950/10 hover:bg-sky-50/50 dark:hover:bg-sky-950/25';
-    }
-    return isFolder
-      ? 'border-l-4 border-l-transparent bg-slate-50/80 dark:bg-slate-800/35 hover:bg-slate-100/80 dark:hover:bg-slate-800/60'
-      : 'border-l-4 border-l-transparent hover:bg-slate-50 dark:hover:bg-slate-800/30';
-  };
-
-  const renderFolderBranch = (node: FolderTreeNode, depth = 0): React.ReactNode => {
-    if (!matchesTreeNode(node)) return null;
+  const renderVaultOverviewBranch = (node: FolderTreeNode, depth = 0): React.ReactNode => {
+    if (!matchesVaultTreeNode(node)) return null;
     const stats = getFolderMcpStats(node);
     const isCollapsed =
-      normalizedFilter || section2ViewFilter !== 'all'
+      normalizedVaultFilter || vaultViewFilter !== 'all'
         ? false
         : Boolean(collapsedFolderIds[node.folder.id]);
     const colorMeta = FOLDER_COLORS[node.folder.color ?? 'indigo'] ?? FOLDER_COLORS.indigo;
     const folderMatches =
-      !normalizedFilter || node.folder.name.toLowerCase().includes(normalizedFilter);
+      !normalizedVaultFilter || node.folder.name.toLowerCase().includes(normalizedVaultFilter);
     const visibleNotes = node.notes.filter(
       (n) =>
-        noteMatchesViewFilter(n) &&
-        (folderMatches || (n.title || 'Untitled Note').toLowerCase().includes(normalizedFilter)),
+        noteMatchesVaultFilter(n) &&
+        (folderMatches || (n.title || 'Untitled Note').toLowerCase().includes(normalizedVaultFilter)),
     );
-    const linkedFolderTokens =
+    const folderTokens =
       stats.folderPermission !== 'none'
         ? tokens.filter((t) => doesMcpTokenAccessFolder(t, node.folder.id))
         : [];
-
-    const folderIndentClass = ['pl-2.5', 'pl-6', 'pl-10', 'pl-14'][Math.min(depth, 3)];
-    const noteIndentClass = ['pl-8', 'pl-12', 'pl-16', 'pl-20'][Math.min(depth, 3)];
+    const padLeft = ['pl-2.5', 'pl-6', 'pl-10', 'pl-14'][Math.min(depth, 3)];
+    const notePadLeft = ['pl-8', 'pl-12', 'pl-16', 'pl-20'][Math.min(depth, 3)];
 
     return (
       <div key={node.folder.id}>
         <div
-          className={`flex flex-wrap items-center justify-between gap-2 pr-3 py-2 transition-colors ${folderIndentClass} ${getRowAccentClass(stats.folderPermission, true)}`}
+          className={`flex items-center justify-between gap-2 pr-3 py-2 bg-slate-50/70 dark:bg-slate-900/40 ${padLeft}`}
         >
-          <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
+          <div className="flex items-center gap-1.5 min-w-0">
             <button
               type="button"
-              onClick={() => toggleFolderCollapsed(node.folder.id)}
+              onClick={() =>
+                setCollapsedFolderIds((prev) => ({
+                  ...prev,
+                  [node.folder.id]: !prev[node.folder.id],
+                }))
+              }
               aria-label={`Toggle folder ${node.folder.name}`}
-              aria-expanded={!isCollapsed}
               className="p-0.5 rounded text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
             >
               {isCollapsed ? (
@@ -1068,850 +1229,907 @@ export const McpModal: React.FC<McpModalProps> = ({
               isOpen={!isCollapsed}
               className={`w-4 h-4 shrink-0 ${colorMeta.iconClass}`}
             />
-            <button
-              type="button"
-              onClick={() => toggleFolderCollapsed(node.folder.id)}
+            <span
               title={`${node.folder.name} (${getVaultIconMeta(node.folder.icon).label})`}
-              className="text-xs font-semibold text-slate-800 dark:text-slate-100 truncate text-left"
+              className="text-xs font-semibold text-slate-800 dark:text-slate-100 truncate"
             >
               {node.folder.name}
-            </button>
-            <span className="text-[11px] text-slate-400 dark:text-slate-500 tabular-nums shrink-0">
-              {stats.total === 0
-                ? 'Empty'
-                : `${stats.shared}/${stats.total} shared`}
             </span>
-            {stats.folderPermission !== 'none' && renderLinkedTokensText(linkedFolderTokens)}
+            {folderTokens.length > 0 && (
+              <span className="text-[11px] text-indigo-600 dark:text-indigo-400 truncate">
+                · {folderTokens.map((t) => t.label).join(', ')}
+              </span>
+            )}
           </div>
 
-          <AccessSegmentedControl
-            value={stats.folderPermission}
-            allowDiagrams={stats.folderAllowDiagrams}
-            targetLabel={`folder ${node.folder.name}`}
-            onChangeLevel={(lvl) =>
-              onSetFolderMcpPermission(
-                node.folder.id,
-                lvl,
-                lvl === 'readwrite' ? stats.folderAllowDiagrams : false,
-              )
-            }
-            onToggleDiagrams={() =>
-              onSetFolderMcpPermission(
-                node.folder.id,
-                'readwrite',
-                !stats.folderAllowDiagrams,
-              )
-            }
-          />
+          <select
+            aria-label={`Vault MCP access for folder ${node.folder.name}`}
+            value={toAccessDropdownValue(stats.folderPermission, stats.folderAllowDiagrams)}
+            onChange={(e) => {
+              const next = fromAccessDropdownValue(e.target.value as AccessDropdownValue);
+              onSetFolderMcpPermission(node.folder.id, next.permission, next.allowDiagrams);
+            }}
+            className="px-2 py-0.5 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-[11px] text-slate-700 dark:text-slate-200 shrink-0"
+          >
+            <option value="none">Off</option>
+            <option value="read">Read Only</option>
+            <option value="readwrite">Read &amp; Write</option>
+            <option value="readwrite_diagrams">R&amp;W + Diagrams</option>
+          </select>
         </div>
 
-        {!isCollapsed && (
-          <div className="divide-y divide-slate-100 dark:divide-slate-800/70">
-            {visibleNotes.map((n) => {
-              const noteColorMeta = n.color ? FOLDER_COLORS[n.color] : null;
-              const perm = getEffectiveNoteMcpPermission(n);
-              const allowDiag = getEffectiveNoteAllowDiagrams(n);
-              const titleText = n.title || 'Untitled Note';
-              const linkedNoteTokens =
-                perm !== 'none' ? tokens.filter((t) => doesMcpTokenAccessNote(t, n)) : [];
-              return (
-                <div
-                  key={n.id}
-                  className={`flex flex-wrap items-center justify-between gap-2 pr-3 py-1.5 text-xs transition-colors ${noteIndentClass} ${getRowAccentClass(perm, false)}`}
-                >
-                  <span className="inline-flex items-center gap-2 min-w-0 flex-wrap text-slate-700 dark:text-slate-200">
-                    <VaultIcon
-                      icon={n.icon}
-                      kind="note"
-                      className={`w-3.5 h-3.5 shrink-0 ${
-                        noteColorMeta ? noteColorMeta.iconClass : 'text-slate-400'
-                      }`}
-                    />
-                    <span className="truncate">{titleText}</span>
-                    {noteColorMeta && (
-                      <span
-                        className="w-2 h-2 rounded-full shrink-0"
-                        style={{ backgroundColor: noteColorMeta.swatch }}
-                        aria-hidden="true"
-                      />
-                    )}
-                    {perm !== 'none' && renderLinkedTokensText(linkedNoteTokens)}
-                  </span>
-
-                  <AccessSegmentedControl
-                    value={perm}
-                    allowDiagrams={allowDiag}
-                    targetLabel={`note ${titleText}`}
-                    onChangeLevel={(lvl) =>
-                      onSetNotesMcpPermission(
-                        [n.id],
-                        lvl,
-                        lvl === 'readwrite' ? allowDiag : false,
-                      )
-                    }
-                    onToggleDiagrams={() =>
-                      onSetNotesMcpPermission([n.id], 'readwrite', !allowDiag)
-                    }
+        {!isCollapsed &&
+          visibleNotes.map((n) => {
+            const perm = getEffectiveNoteMcpPermission(n);
+            const allowDiag = getEffectiveNoteAllowDiagrams(n);
+            const noteColorMeta = n.color ? FOLDER_COLORS[n.color] : null;
+            const titleText = n.title || 'Untitled Note';
+            const noteTokens =
+              perm !== 'none' ? tokens.filter((t) => doesMcpTokenAccessNote(t, n)) : [];
+            return (
+              <div
+                key={n.id}
+                className={`flex items-center justify-between gap-2 pr-3 py-1.5 text-xs ${notePadLeft}`}
+              >
+                <div className="flex items-center gap-2 min-w-0">
+                  <VaultIcon
+                    icon={n.icon}
+                    kind="note"
+                    className={`w-3.5 h-3.5 shrink-0 ${
+                      noteColorMeta ? noteColorMeta.iconClass : 'text-slate-400'
+                    }`}
                   />
+                  <span className="text-slate-700 dark:text-slate-200 truncate">{titleText}</span>
+                  {noteTokens.length > 0 && (
+                    <span className="text-[11px] text-indigo-600 dark:text-indigo-400 truncate">
+                      · {noteTokens.map((t) => t.label).join(', ')}
+                    </span>
+                  )}
                 </div>
-              );
-            })}
-            {node.children.map((child) => renderFolderBranch(child, depth + 1))}
-          </div>
-        )}
+
+                <select
+                  aria-label={`Vault MCP access for note ${titleText}`}
+                  value={toAccessDropdownValue(perm, allowDiag)}
+                  onChange={(e) => {
+                    const next = fromAccessDropdownValue(e.target.value as AccessDropdownValue);
+                    onSetNotesMcpPermission([n.id], next.permission, next.allowDiagrams);
+                  }}
+                  className="px-2 py-0.5 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-[11px] text-slate-700 dark:text-slate-200 shrink-0"
+                >
+                  <option value="none">Off</option>
+                  <option value="read">Read Only</option>
+                  <option value="readwrite">Read &amp; Write</option>
+                  <option value="readwrite_diagrams">R&amp;W + Diagrams</option>
+                </select>
+              </div>
+            );
+          })}
+
+        {!isCollapsed && node.children.map((c) => renderVaultOverviewBranch(c, depth + 1))}
       </div>
     );
   };
 
-  const visibleRootNotes = folderTree.rootNotes.filter(
-    (n) =>
-      noteMatchesViewFilter(n) &&
-      (!normalizedFilter ||
-        (n.title || 'Untitled Note').toLowerCase().includes(normalizedFilter)),
+  const inspectIsScoped = selectedToken ? isMcpTokenScoped(selectedToken) : true;
+  const inspectScopes = selectedToken?.scopes ?? DEFAULT_SCOPES;
+  const inspectFolderIds = selectedToken?.allowedFolderIds ?? [];
+  const inspectNoteIds = selectedToken?.allowedNoteIds ?? [];
+  const inspectRevealed = selectedToken ? Boolean(revealedTokenIds[selectedToken.id]) : false;
+  const inspectNameDirty = Boolean(
+    selectedToken && inspectNameDraft.trim() !== selectedToken.label,
   );
-  const rootNoteIds = folderTree.rootNotes.map((n) => n.id);
-  const rootReadWriteCount = folderTree.rootNotes.filter(
-    (n) => getEffectiveNoteMcpPermission(n) === 'readwrite',
-  ).length;
-  const rootSharedCount = folderTree.rootNotes.filter(
-    (n) => getEffectiveNoteMcpPermission(n) !== 'none',
-  ).length;
-  const rootPermission: McpAccessLevel =
-    rootReadWriteCount > 0 ? 'readwrite' : rootSharedCount > 0 ? 'read' : 'none';
-  const rootAllowDiagrams =
-    rootPermission === 'readwrite' &&
-    folderTree.rootNotes.some((n) => getEffectiveNoteAllowDiagrams(n));
-  const isRootCollapsed = normalizedFilter ? false : Boolean(collapsedFolderIds.__root__);
+  const inspectSummaryText = selectedToken
+    ? formatMcpTokenLinkSummary(selectedToken, activeFolders, activeNotes)
+    : '';
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/65">
-      <div
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="mcp-modal-title"
-        className="w-full max-w-3xl 2xl:max-w-4xl max-h-[90vh] flex flex-col rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden"
-      >
-        <div className="flex items-center justify-between px-6 py-4 border-b border-slate-200 dark:border-slate-800">
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-xs p-3 sm:p-4"
+      role="dialog"
+      aria-modal="true"
+      aria-label="MCP Connect & Agent Permissions"
+    >
+      <div className="w-full max-w-4xl h-[86vh] max-h-[760px] flex flex-col rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden">
+        {/* Clean Header */}
+        <div className="flex items-center justify-between px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 shrink-0">
           <div className="flex items-center gap-2.5">
-            <Plug className="w-5 h-5 text-indigo-600 dark:text-indigo-400" />
-            <h2 id="mcp-modal-title" className="text-base font-semibold text-slate-900 dark:text-white">
-              MCP Connect — Coding Agents & Permissions
-            </h2>
+            <div className="w-8 h-8 rounded-lg bg-indigo-500/10 text-indigo-600 dark:text-indigo-400 flex items-center justify-center">
+              <KeyRound className="w-4 h-4" />
+            </div>
+            <div>
+              <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
+                MCP Connect
+              </h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                Manage AI connections, view tokens, and choose shared folders &amp; notes
+              </p>
+            </div>
           </div>
           <button
             type="button"
             onClick={onClose}
-            aria-label="Close MCP Connect dialog"
+            aria-label="Close MCP modal"
             className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
-        <div className="flex-1 overflow-y-auto p-6 space-y-6 text-sm">
-          {!session ? (
-            <div className="p-4 rounded-xl border border-amber-200 dark:border-amber-900 bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-200 text-xs leading-relaxed">
-              You are currently in Offline-Only Local Mode. Sign in to your Docker server account to
-              mint scoped MCP tokens. Folder and note access permissions configured below are saved in
-              your vault and applied automatically once signed in.
-            </div>
-          ) : (
-            <>
-              {/* 1. Token management (requires signed-in session) */}
-              <div className="space-y-3">
-                <div className="flex items-center justify-between gap-2">
-                  <h3 className="text-xs font-semibold text-slate-700 dark:text-slate-200">
-                    1. Mint & Scope MCP Tokens
-                  </h3>
-                  <span className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
-                    {sharedCount} / {activeNotes.length} notes shared with MCP
-                  </span>
-                </div>
+        {/* Master-Detail Body */}
+        <div className="flex-1 min-h-0 flex flex-col md:flex-row">
+          {/* Left Rail */}
+          <aside className="w-full md:w-64 shrink-0 border-b md:border-b-0 md:border-r border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/40 flex flex-col min-h-0">
+            {session && (
+              <div className="p-3 border-b border-slate-200/80 dark:border-slate-800 shrink-0">
+                <button
+                  type="button"
+                  onClick={handleOpenCreate}
+                  className={`w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg text-xs font-medium transition-colors whitespace-nowrap ${
+                    viewMode === 'create'
+                      ? 'bg-indigo-600 text-white shadow-xs'
+                      : 'bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-100 hover:border-indigo-400 dark:hover:border-indigo-600'
+                  }`}
+                >
+                  <Plus className="w-3.5 h-3.5 shrink-0" />
+                  <span>New Connection</span>
+                </button>
+              </div>
+            )}
 
-                <form onSubmit={createToken} className="space-y-2.5">
-                  <div className="flex items-center gap-2">
-                    <input
-                      type="text"
-                      aria-label="MCP token label"
-                      value={label}
-                      onChange={(e) => setLabel(e.target.value)}
-                      placeholder="Token label (e.g. OpenCode Project A)"
-                      className="flex-1 px-3 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
-                    />
-                    <button
-                      type="submit"
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-medium whitespace-nowrap shrink-0"
-                    >
-                      <KeyRound className="w-3.5 h-3.5" />
-                      Generate Token
-                    </button>
+            <div className="flex-1 min-h-0 overflow-y-auto p-2.5 space-y-1">
+              {session && (
+                <>
+                  <div className="px-2 py-1 text-[11px] font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500">
+                    Connections ({tokens.length})
                   </div>
 
-                  <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-xs text-slate-600 dark:text-slate-300">
-                    <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
-                      Capabilities:
+                  {!loadedTokensOnce ? (
+                    <div className="px-2 py-4 text-xs text-slate-400">Loading connections...</div>
+                  ) : tokens.length === 0 ? (
+                    <div className="px-2 py-3 text-xs text-slate-500 dark:text-slate-400">
+                      No MCP connections yet. Create one to share folders with an agent.
+                    </div>
+                  ) : (
+                    tokens.map((t) => {
+                      const active = viewMode === 'inspect' && selectedToken?.id === t.id;
+                      const linkSummary = formatMcpTokenLinkSummary(
+                        t,
+                        activeFolders,
+                        activeNotes,
+                      );
+                      const emptyLink =
+                        isMcpTokenScoped(t) &&
+                        (t.allowedFolderIds?.length ?? 0) === 0 &&
+                        (t.allowedNoteIds?.length ?? 0) === 0;
+                      return (
+                        <button
+                          key={t.id}
+                          type="button"
+                          onClick={() => {
+                            setSelectedTokenId(t.id);
+                            setViewMode('inspect');
+                            setTestResult(null);
+                          }}
+                          className={`w-full text-left px-3 py-2 rounded-lg transition-colors border ${
+                            active
+                              ? 'bg-white dark:bg-slate-900 border-indigo-500/70 shadow-xs'
+                              : 'border-transparent hover:bg-white/70 dark:hover:bg-slate-900/60'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span
+                              className={`text-xs truncate ${
+                                active
+                                  ? 'font-semibold text-slate-900 dark:text-white'
+                                  : 'font-medium text-slate-700 dark:text-slate-200'
+                              }`}
+                            >
+                              {t.label}
+                            </span>
+                            <span className="text-[10px] font-mono text-slate-400 shrink-0">
+                              {t.prefix}…
+                            </span>
+                          </div>
+                          <div
+                            className={`mt-0.5 text-[11px] truncate ${
+                              emptyLink
+                                ? 'text-amber-600 dark:text-amber-400'
+                                : 'text-slate-500 dark:text-slate-400'
+                            }`}
+                          >
+                            {emptyLink ? 'No folders selected' : linkSummary} ·{' '}
+                            {formatScopeTag(t.scopes)}
+                          </div>
+                        </button>
+                      );
+                    })
+                  )}
+                </>
+              )}
+            </div>
+
+            <div className="p-2.5 border-t border-slate-200/80 dark:border-slate-800 shrink-0">
+              <button
+                type="button"
+                onClick={() => setViewMode('vault')}
+                className={`w-full flex items-center justify-between gap-2 px-3 py-2 rounded-lg text-xs transition-colors border ${
+                  viewMode === 'vault'
+                    ? 'bg-white dark:bg-slate-900 border-indigo-500/70 font-semibold text-slate-900 dark:text-white shadow-xs'
+                    : 'border-transparent text-slate-600 dark:text-slate-300 hover:bg-white/70 dark:hover:bg-slate-900/60'
+                }`}
+              >
+                <span className="inline-flex items-center gap-2 min-w-0">
+                  <Layers className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                  <span className="truncate">Vault Access Overview</span>
+                </span>
+                <span className="text-[11px] text-slate-400 tabular-nums shrink-0">
+                  {sharedCount} shared
+                </span>
+              </button>
+            </div>
+          </aside>
+
+          {/* Right Detail Pane */}
+          <div className="flex-1 min-w-0 overflow-y-auto p-5">
+            {!session && (
+              <div className="mb-4 rounded-xl border border-amber-200 dark:border-amber-900/60 bg-amber-50/70 dark:bg-amber-950/30 p-3.5 text-xs text-amber-800 dark:text-amber-200">
+                <strong>Offline-Only Local Mode:</strong> Sign in with a Cloud Account to generate
+                live MCP connection tokens and bridge folders to external AI clients.
+              </div>
+            )}
+
+            {/* VIEW 1: Inspect Selected Connection */}
+            {session && viewMode === 'inspect' && selectedToken && (
+              <div className="space-y-5">
+                {/* Connection Name + Revoke */}
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex items-center gap-2 flex-1 min-w-[200px]">
+                    <input
+                      type="text"
+                      aria-label="MCP connection name"
+                      value={inspectNameDraft}
+                      onChange={(e) => setInspectNameDraft(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' && inspectNameDirty) {
+                          e.preventDefault();
+                          void handleSaveName();
+                        }
+                      }}
+                      className="flex-1 px-3 py-1.5 text-sm font-semibold rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500/40"
+                    />
+                    {inspectNameDirty && (
+                      <button
+                        type="button"
+                        onClick={handleSaveName}
+                        disabled={savingName}
+                        className="px-3 py-1.5 rounded-lg bg-indigo-600 text-white text-xs font-medium hover:bg-indigo-700 disabled:opacity-50 whitespace-nowrap"
+                      >
+                        {savingName ? 'Saving...' : 'Save Name'}
+                      </button>
+                    )}
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => void handleRevokeToken(selectedToken.id)}
+                    aria-label={`Revoke MCP token ${selectedToken.label}`}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-600 dark:text-slate-300 hover:text-rose-600 dark:hover:text-rose-400 hover:border-rose-300 dark:hover:border-rose-800 whitespace-nowrap"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>Revoke</span>
+                  </button>
+                </div>
+
+                {inspectError && (
+                  <div className="px-3 py-2 rounded-lg border border-rose-200 dark:border-rose-900 bg-rose-50 dark:bg-rose-950/40 text-xs text-rose-700 dark:text-rose-300">
+                    {inspectError}
+                  </div>
+                )}
+
+                {/* Token & Client Setup Card */}
+                <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-950/40 p-4 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+                      Connection Token
                     </span>
-                    <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                    <div className="flex items-center gap-1.5">
+                      {selectedToken.token ? (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setRevealedTokenIds((prev) => ({
+                                ...prev,
+                                [selectedToken.id]: !prev[selectedToken.id],
+                              }))
+                            }
+                            aria-label={
+                              inspectRevealed
+                                ? `Hide token ${selectedToken.label}`
+                                : `Show token ${selectedToken.label}`
+                            }
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 whitespace-nowrap"
+                          >
+                            {inspectRevealed ? (
+                              <EyeOff className="w-3.5 h-3.5" />
+                            ) : (
+                              <Eye className="w-3.5 h-3.5" />
+                            )}
+                            <span>{inspectRevealed ? 'Hide' : 'Show'}</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => copyText(selectedToken.token!, `tok-${selectedToken.id}`)}
+                            aria-label={`Copy token ${selectedToken.label}`}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 text-xs font-medium hover:opacity-90 whitespace-nowrap"
+                          >
+                            {copied === `tok-${selectedToken.id}` ? (
+                              <Check className="w-3.5 h-3.5" />
+                            ) : (
+                              <Copy className="w-3.5 h-3.5" />
+                            )}
+                            <span>{copied === `tok-${selectedToken.id}` ? 'Copied' : 'Copy Token'}</span>
+                          </button>
+                        </>
+                      ) : (
+                        <span className="text-xs text-slate-400">
+                          Legacy key — create a new connection to view or copy
+                        </span>
+                      )}
+                    </div>
+                  </div>
+
+                  {selectedToken.token ? (
+                    <code className="block w-full px-3 py-2 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-xs font-mono text-slate-800 dark:text-slate-100 overflow-x-auto select-all">
+                      {inspectRevealed ? selectedToken.token : maskTokenSecret(selectedToken.token)}
+                    </code>
+                  ) : (
+                    <code className="block w-full px-3 py-2 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-xs font-mono text-slate-500">
+                      {selectedToken.prefix}••••••••
+                    </code>
+                  )}
+
+                  {/* Collapsible Client Config & Endpoint Test */}
+                  <div className="pt-1 border-t border-slate-200/70 dark:border-slate-800/80">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setShowClientConfig((prev) => !prev)}
+                        aria-expanded={showClientConfig}
+                        className="inline-flex items-center gap-1.5 text-xs font-medium text-indigo-600 dark:text-indigo-400 hover:underline"
+                      >
+                        <Terminal className="w-3.5 h-3.5" />
+                        <span>
+                          {showClientConfig
+                            ? 'Hide Client Config'
+                            : 'Client Config & Setup (OpenCode, Claude, Antigravity...)'}
+                        </span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={handleTestConnection}
+                        disabled={testing || !selectedToken.token}
+                        className="px-2.5 py-1 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50 whitespace-nowrap"
+                      >
+                        {testing ? 'Testing...' : 'Test Connection'}
+                      </button>
+                    </div>
+
+                    {testResult && (
+                      <div className="mt-2.5 px-3 py-2 rounded-lg border border-indigo-200 dark:border-indigo-900 bg-indigo-50/70 dark:bg-indigo-950/40 text-xs text-indigo-800 dark:text-indigo-200">
+                        {testResult}
+                      </div>
+                    )}
+
+                    {showClientConfig && (
+                      <div className="mt-3 space-y-2.5">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div
+                            role="tablist"
+                            aria-label="MCP client presets"
+                            className="flex flex-wrap gap-1 p-1 rounded-lg bg-slate-200/60 dark:bg-slate-800/80"
+                          >
+                            {MCP_PRESETS.map((preset) => {
+                              const active = preset.id === selectedClient;
+                              return (
+                                <button
+                                  key={preset.id}
+                                  type="button"
+                                  role="tab"
+                                  aria-selected={active}
+                                  onClick={() => setSelectedClient(preset.id)}
+                                  className={`px-2 py-1 text-[11px] font-medium rounded-md transition-colors whitespace-nowrap ${
+                                    active
+                                      ? 'bg-white dark:bg-slate-950 text-slate-900 dark:text-white shadow-xs'
+                                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                                  }`}
+                                >
+                                  {preset.name}
+                                </button>
+                              );
+                            })}
+                          </div>
+
+                          <button
+                            type="button"
+                            onClick={() => copyText(generatedConfig, 'config')}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 whitespace-nowrap"
+                          >
+                            {copied === 'config' ? (
+                              <Check className="w-3.5 h-3.5" />
+                            ) : (
+                              <Copy className="w-3.5 h-3.5" />
+                            )}
+                            {copied === 'config' ? 'Copied' : 'Copy Config'}
+                          </button>
+                        </div>
+
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400">
+                          <span>{activePreset.note}</span>
+                          <code className="px-1.5 py-0.5 rounded bg-slate-200/70 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-mono">
+                            {activePreset.configPath}
+                          </code>
+                        </div>
+
+                        <pre className="p-3 rounded-lg bg-slate-950 text-slate-100 text-[11px] font-mono overflow-x-auto border border-slate-800">
+                          <code>{generatedConfig}</code>
+                        </pre>
+
+                        {selectedClient === 'claude-desktop' && (
+                          <div className="p-2.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 space-y-1.5 text-xs">
+                            <div className="font-medium text-slate-700 dark:text-slate-200">
+                              Option B — Claude Desktop Connector URL:
+                            </div>
+                            <div className="flex items-center gap-2">
+                              <code className="flex-1 px-2 py-1 rounded bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 font-mono text-[11px] text-slate-700 dark:text-slate-200 overflow-x-auto">
+                                {`${origin}/api/mcp?token=${activeTokenDisplay}`}
+                              </code>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  copyText(
+                                    `${origin}/api/mcp?token=${activeTokenDisplay}`,
+                                    'desktop-url',
+                                  )
+                                }
+                                className="px-2 py-1 rounded border border-slate-200 dark:border-slate-700 text-xs font-medium whitespace-nowrap"
+                              >
+                                {copied === 'desktop-url' ? 'Copied' : 'Copy URL'}
+                              </button>
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                {/* Agent Capabilities */}
+                <div className="space-y-2">
+                  <div className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+                    Capabilities
+                  </div>
+                  <div className="flex flex-wrap items-center gap-4 rounded-xl border border-slate-200 dark:border-slate-800 px-4 py-2.5 text-xs text-slate-700 dark:text-slate-200">
+                    <label className="inline-flex items-center gap-2 cursor-pointer">
                       <input
                         type="checkbox"
-                        checked={newScopes.read}
-                        onChange={(e) => updateNewScope('read', e.target.checked)}
-                        className="h-3.5 w-3.5 rounded border-slate-300 text-sky-600 focus:ring-sky-500"
+                        checked={inspectScopes.read}
+                        disabled={savingScopeOrLinks}
+                        onChange={() => void handleToggleInspectScope('read')}
+                        className="h-3.5 w-3.5 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
                       />
-                      <span>Read & Search</span>
+                      <span>Read &amp; Search</span>
                     </label>
-                    <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                    <label className="inline-flex items-center gap-2 cursor-pointer">
                       <input
                         type="checkbox"
-                        checked={newScopes.write}
-                        onChange={(e) => updateNewScope('write', e.target.checked)}
+                        checked={inspectScopes.write}
+                        disabled={savingScopeOrLinks}
+                        onChange={() => void handleToggleInspectScope('write')}
                         className="h-3.5 w-3.5 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
                       />
-                      <span>Write & Tag Notes</span>
+                      <span>Write &amp; Tag Notes</span>
                     </label>
-                    <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                    <label className="inline-flex items-center gap-2 cursor-pointer">
                       <input
                         type="checkbox"
-                        checked={newScopes.diagrams}
-                        onChange={(e) => updateNewScope('diagrams', e.target.checked)}
+                        checked={inspectScopes.write && inspectScopes.diagrams}
+                        disabled={savingScopeOrLinks}
+                        onChange={() => void handleToggleInspectScope('diagrams')}
                         className="h-3.5 w-3.5 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
                       />
                       <span>Add / Edit Diagrams</span>
                     </label>
                   </div>
+                </div>
 
-                  <div className="space-y-2">
-                    <div className="flex flex-wrap items-center gap-2 text-xs">
-                      <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
-                        Link Access:
-                      </span>
-                      <div
-                        role="group"
-                        aria-label="New token folder access scope"
-                        className="inline-flex rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-0.5"
-                      >
-                        <button
-                          type="button"
-                          aria-pressed={newLinkMode === 'all'}
-                          onClick={() => setNewLinkMode('all')}
-                          className={`px-2 py-0.5 text-[11px] rounded transition-colors whitespace-nowrap ${
-                            newLinkMode === 'all'
-                              ? 'bg-slate-800 dark:bg-slate-100 text-white dark:text-slate-900 font-semibold'
-                              : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
-                          }`}
-                        >
-                          All shared folders &amp; notes
-                        </button>
-                        <button
-                          type="button"
-                          aria-pressed={newLinkMode === 'custom'}
-                          onClick={() => setNewLinkMode('custom')}
-                          className={`px-2 py-0.5 text-[11px] rounded transition-colors whitespace-nowrap ${
-                            newLinkMode === 'custom'
-                              ? 'bg-indigo-600 text-white font-semibold'
-                              : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
-                          }`}
-                        >
-                          Specific folders &amp; notes
-                        </button>
+                {/* Folders & Notes Linked to This Connection */}
+                <div className="space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <div className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+                        Shared Folders &amp; Notes
                       </div>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                        {inspectSummaryText}. Check folders or notes to grant this connection access.
+                      </p>
                     </div>
 
-                    {newLinkMode === 'custom' &&
-                      renderTokenLinksPicker(
-                        newAllowedFolderIds,
-                        newAllowedNoteIds,
-                        (ids) => setNewAllowedFolderIds((prev) => toggleIdsInList(prev, ids)),
-                        (noteId) => setNewAllowedNoteIds((prev) => toggleIdsInList(prev, [noteId])),
-                        'new token',
-                      )}
-                  </div>
-                </form>
-
-                {newlyCreatedToken && (
-                  <div className="p-3 rounded-lg border border-emerald-200 dark:border-emerald-900 bg-emerald-50 dark:bg-emerald-950/40 space-y-1.5">
-                    <div className="text-xs font-medium text-emerald-800 dark:text-emerald-200">
-                      New token ready — saved securely so you can reveal, copy, or reuse it anytime:
-                    </div>
-                    <div className="flex items-center gap-2">
-                      <code className="flex-1 px-2 py-1 rounded bg-white dark:bg-slate-950 text-xs font-mono text-slate-800 dark:text-slate-100 overflow-x-auto">
-                        {newlyCreatedToken}
-                      </code>
+                    <div
+                      role="group"
+                      aria-label="Connection folder scope mode"
+                      className="inline-flex rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 p-0.5 shrink-0"
+                    >
                       <button
                         type="button"
-                        onClick={() => copyText(newlyCreatedToken, 'token')}
-                        aria-label="Copy new MCP token"
-                        className="px-2.5 py-1 rounded bg-emerald-600 text-white text-xs font-medium inline-flex items-center gap-1 whitespace-nowrap shrink-0"
+                        onClick={() => void handleSwitchInspectScopeMode('custom')}
+                        className={`px-2.5 py-1 text-[11px] rounded-md transition-colors whitespace-nowrap ${
+                          inspectIsScoped
+                            ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white font-semibold shadow-xs'
+                            : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+                        }`}
                       >
-                        {copied === 'token' ? (
-                          <Check className="w-3.5 h-3.5" />
-                        ) : (
-                          <Copy className="w-3.5 h-3.5" />
-                        )}
-                        {copied === 'token' ? 'Copied' : 'Copy'}
+                        Selected items
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleSwitchInspectScopeMode('all')}
+                        className={`px-2.5 py-1 text-[11px] rounded-md transition-colors whitespace-nowrap ${
+                          !inspectIsScoped
+                            ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white font-semibold shadow-xs'
+                            : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+                        }`}
+                      >
+                        All shared items
                       </button>
                     </div>
                   </div>
-                )}
 
-                {tokens.length > 0 && (
-                  <div className="divide-y divide-slate-200 dark:divide-slate-800 rounded-lg border border-slate-200 dark:border-slate-800">
-                    {tokens.map((t) => {
-                      const isEditing = editingTokenId === t.id;
-                      const scopes = t.scopes ?? DEFAULT_NEW_SCOPES;
-                      const scoped = isMcpTokenScoped(t);
-                      const linkSummary = formatMcpTokenLinkSummary(t, activeFolders, activeNotes);
-                      const noLinkedItems = scoped && linkSummary === 'No folders or notes linked';
-                      const isRevealed = Boolean(revealedTokenIds[t.id]);
-                      const isSelectedForConfig = selectedTokenObj?.id === t.id;
-                      return (
-                        <div key={t.id} className="text-xs">
-                          {isEditing ? (
-                            <form
-                              onSubmit={(e) => {
-                                e.preventDefault();
-                                void saveTokenChanges(t.id);
-                              }}
-                              className="p-3 space-y-3 bg-slate-50/90 dark:bg-slate-950/70"
-                            >
-                              <div className="flex flex-wrap items-center justify-between gap-2">
-                                <span className="text-[11px] font-semibold text-indigo-700 dark:text-indigo-300">
-                                  Editing MCP Connection · <code className="font-mono">{t.prefix}...</code>
-                                </span>
-                                <div className="flex items-center gap-1.5">
-                                  <button
-                                    type="submit"
-                                    disabled={savingToken}
-                                    className="px-2.5 py-1 rounded bg-indigo-600 text-white text-[11px] font-medium hover:bg-indigo-700 disabled:opacity-60 whitespace-nowrap"
-                                  >
-                                    {savingToken ? 'Saving...' : 'Save Changes'}
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      setEditingTokenId(null);
-                                      setTokenEditError(null);
-                                    }}
-                                    className="px-2 py-1 rounded border border-slate-200 dark:border-slate-700 text-[11px] text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 whitespace-nowrap"
-                                  >
-                                    Cancel
-                                  </button>
-                                </div>
-                              </div>
-
-                              <div className="space-y-1">
-                                <label
-                                  htmlFor={`edit-token-name-${t.id}`}
-                                  className="block text-[11px] font-medium text-slate-600 dark:text-slate-300"
-                                >
-                                  Connection Name
-                                </label>
-                                <input
-                                  id={`edit-token-name-${t.id}`}
-                                  type="text"
-                                  autoFocus
-                                  aria-label={`Edit name for MCP token ${t.label}`}
-                                  value={editLabel}
-                                  onChange={(e) => setEditLabel(e.target.value)}
-                                  onKeyDown={(e) => {
-                                    if (e.key === 'Escape') {
-                                      setEditingTokenId(null);
-                                      setTokenEditError(null);
-                                    }
-                                  }}
-                                  className="w-full px-2.5 py-1.5 text-xs rounded-md border border-indigo-400 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100"
-                                />
-                              </div>
-
-                              <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-slate-600 dark:text-slate-300">
-                                <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
-                                  Capabilities:
-                                </span>
-                                <label className="inline-flex items-center gap-1.5 cursor-pointer">
-                                  <input
-                                    type="checkbox"
-                                    checked={editScopes.read}
-                                    onChange={(e) => updateEditScope('read', e.target.checked)}
-                                    className="h-3.5 w-3.5 rounded border-slate-300 text-sky-600 focus:ring-sky-500"
-                                  />
-                                  <span>Read &amp; Search</span>
-                                </label>
-                                <label className="inline-flex items-center gap-1.5 cursor-pointer">
-                                  <input
-                                    type="checkbox"
-                                    checked={editScopes.write}
-                                    onChange={(e) => updateEditScope('write', e.target.checked)}
-                                    className="h-3.5 w-3.5 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
-                                  />
-                                  <span>Write &amp; Tag Notes</span>
-                                </label>
-                                <label className="inline-flex items-center gap-1.5 cursor-pointer">
-                                  <input
-                                    type="checkbox"
-                                    checked={editScopes.write && editScopes.diagrams}
-                                    onChange={(e) => updateEditScope('diagrams', e.target.checked)}
-                                    className="h-3.5 w-3.5 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
-                                  />
-                                  <span>Add / Edit Diagrams</span>
-                                </label>
-                              </div>
-
-                              <div className="space-y-2">
-                                <div className="flex flex-wrap items-center justify-between gap-2">
-                                  <span className="text-[11px] font-medium text-slate-600 dark:text-slate-300">
-                                    Linked Folders &amp; Notes:
-                                  </span>
-                                  <div
-                                    role="group"
-                                    aria-label={`Linked folder scope for token ${t.label}`}
-                                    className="inline-flex rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-0.5"
-                                  >
-                                    <button
-                                      type="button"
-                                      aria-pressed={editLinkMode === 'all'}
-                                      onClick={() => setEditLinkMode('all')}
-                                      className={`px-2 py-0.5 text-[11px] rounded transition-colors whitespace-nowrap ${
-                                        editLinkMode === 'all'
-                                          ? 'bg-slate-800 dark:bg-slate-100 text-white dark:text-slate-900 font-semibold'
-                                          : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
-                                      }`}
-                                    >
-                                      All shared folders &amp; notes
-                                    </button>
-                                    <button
-                                      type="button"
-                                      aria-pressed={editLinkMode === 'custom'}
-                                      onClick={() => setEditLinkMode('custom')}
-                                      className={`px-2 py-0.5 text-[11px] rounded transition-colors whitespace-nowrap ${
-                                        editLinkMode === 'custom'
-                                          ? 'bg-indigo-600 text-white font-semibold'
-                                          : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
-                                      }`}
-                                    >
-                                      Specific folders &amp; notes
-                                    </button>
-                                  </div>
-                                </div>
-
-                                {editLinkMode === 'custom' ? (
-                                  renderTokenLinksPicker(
-                                    editAllowedFolderIds,
-                                    editAllowedNoteIds,
-                                    (ids) =>
-                                      setEditAllowedFolderIds((prev) => toggleIdsInList(prev, ids)),
-                                    (noteId) =>
-                                      setEditAllowedNoteIds((prev) =>
-                                        toggleIdsInList(prev, [noteId]),
-                                      ),
-                                    t.label,
-                                  )
-                                ) : (
-                                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                                    This token can access any folder or note enabled in Section 2
-                                    below. Switch to &ldquo;Specific folders &amp; notes&rdquo; to
-                                    lock it to selected folders or files.
-                                  </p>
-                                )}
-                              </div>
-
-                              {tokenEditError && (
-                                <p className="text-[11px] text-rose-600 dark:text-rose-400">
-                                  {tokenEditError}
-                                </p>
-                              )}
-                            </form>
-                          ) : (
-                            <div className="px-3 py-2.5 space-y-2">
-                              <div className="flex flex-wrap items-center justify-between gap-2">
-                                <div className="min-w-0 space-y-0.5">
-                                  <div className="flex items-center flex-wrap gap-1.5">
-                                    <span className="font-medium text-slate-800 dark:text-slate-100 truncate">
-                                      {t.label}
-                                    </span>
-                                    <span className="text-slate-400">·</span>
-                                    <code className="text-slate-500 font-mono">{t.prefix}...</code>
-                                    {t.token && (
-                                      <button
-                                        type="button"
-                                        onClick={() => setSelectedTokenId(t.id)}
-                                        aria-pressed={isSelectedForConfig}
-                                        aria-label={`Use token ${t.label} in client config`}
-                                        className={`px-1.5 py-0.5 rounded border text-[10px] font-medium whitespace-nowrap ${
-                                          isSelectedForConfig
-                                            ? 'border-indigo-500 bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300'
-                                            : 'border-slate-200 dark:border-slate-700 text-slate-500 dark:text-slate-400 hover:text-indigo-600 dark:hover:text-indigo-300'
-                                        }`}
-                                      >
-                                        {isSelectedForConfig ? 'Active in Config' : 'Use in Config'}
-                                      </button>
-                                    )}
-                                  </div>
-                                  <div
-                                    className={`flex items-center gap-1 text-[11px] ${
-                                      noLinkedItems
-                                        ? 'text-amber-600 dark:text-amber-400 font-medium'
-                                        : scoped
-                                          ? 'text-indigo-600 dark:text-indigo-300 font-medium'
-                                          : 'text-slate-500 dark:text-slate-400'
-                                    }`}
-                                  >
-                                    <Link2 className="w-3 h-3 shrink-0" />
-                                    <span className="truncate">{linkSummary}</span>
-                                  </div>
-                                </div>
-
-                                <div className="flex items-center gap-1.5 shrink-0 flex-wrap">
-                                  <div
-                                    role="group"
-                                    aria-label={`Capability scopes for token ${t.label}`}
-                                    className="inline-flex items-center gap-1"
-                                  >
-                                    <button
-                                      type="button"
-                                      aria-pressed={scopes.read}
-                                      aria-label={`Toggle Read scope for token ${t.label}`}
-                                      onClick={() => void toggleTokenScope(t, 'read')}
-                                      className={`px-2 py-0.5 rounded border text-[11px] font-medium whitespace-nowrap ${
-                                        scopes.read
-                                          ? 'border-sky-600 bg-sky-600 text-white'
-                                          : 'border-slate-200 dark:border-slate-700 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200'
-                                      }`}
-                                    >
-                                      Read
-                                    </button>
-                                    <button
-                                      type="button"
-                                      aria-pressed={scopes.write}
-                                      aria-label={`Toggle Write scope for token ${t.label}`}
-                                      onClick={() => void toggleTokenScope(t, 'write')}
-                                      className={`px-2 py-0.5 rounded border text-[11px] font-medium whitespace-nowrap ${
-                                        scopes.write
-                                          ? 'border-emerald-600 bg-emerald-600 text-white'
-                                          : 'border-slate-200 dark:border-slate-700 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200'
-                                      }`}
-                                    >
-                                      Write
-                                    </button>
-                                    <button
-                                      type="button"
-                                      aria-pressed={scopes.write && scopes.diagrams}
-                                      aria-label={`Toggle Diagrams scope for token ${t.label}`}
-                                      onClick={() => void toggleTokenScope(t, 'diagrams')}
-                                      className={`px-2 py-0.5 rounded border text-[11px] font-medium whitespace-nowrap ${
-                                        scopes.write && scopes.diagrams
-                                          ? 'border-indigo-600 bg-indigo-600 text-white'
-                                          : 'border-slate-200 dark:border-slate-700 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200'
-                                      }`}
-                                    >
-                                      Diagrams
-                                    </button>
-                                  </div>
-
-                                  {t.token ? (
-                                    <>
-                                      <button
-                                        type="button"
-                                        onClick={() =>
-                                          setRevealedTokenIds((prev) => ({
-                                            ...prev,
-                                            [t.id]: !prev[t.id],
-                                          }))
-                                        }
-                                        aria-label={
-                                          isRevealed
-                                            ? `Hide token ${t.label}`
-                                            : `Show token ${t.label}`
-                                        }
-                                        title={isRevealed ? 'Hide token' : 'Reveal token'}
-                                        className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 whitespace-nowrap"
-                                      >
-                                        {isRevealed ? (
-                                          <EyeOff className="w-3.5 h-3.5" />
-                                        ) : (
-                                          <Eye className="w-3.5 h-3.5" />
-                                        )}
-                                        <span className="text-[11px] font-medium">
-                                          {isRevealed ? 'Hide' : 'Show'}
-                                        </span>
-                                      </button>
-                                      <button
-                                        type="button"
-                                        onClick={() => copyText(t.token!, `tok-${t.id}`)}
-                                        aria-label={`Copy token ${t.label}`}
-                                        title="Copy token"
-                                        className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-slate-500 hover:text-emerald-600 dark:hover:text-emerald-400 hover:bg-slate-100 dark:hover:bg-slate-800 whitespace-nowrap"
-                                      >
-                                        {copied === `tok-${t.id}` ? (
-                                          <Check className="w-3.5 h-3.5 text-emerald-600" />
-                                        ) : (
-                                          <Copy className="w-3.5 h-3.5" />
-                                        )}
-                                        <span className="text-[11px] font-medium">
-                                          {copied === `tok-${t.id}` ? 'Copied' : 'Copy'}
-                                        </span>
-                                      </button>
-                                    </>
-                                  ) : (
-                                    <span
-                                      title="Legacy token created before encrypted vaulting — generate a new token if you need to copy it again"
-                                      className="text-[10px] text-slate-400 dark:text-slate-500"
-                                    >
-                                      Legacy key
-                                    </span>
-                                  )}
-
-                                  <button
-                                    type="button"
-                                    onClick={() => startEditingToken(t)}
-                                    aria-label={`Edit MCP token ${t.label}`}
-                                    title="Edit name, scopes & linked folders"
-                                    className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-slate-500 hover:text-indigo-600 dark:hover:text-indigo-400 hover:bg-slate-100 dark:hover:bg-slate-800 whitespace-nowrap"
-                                  >
-                                    <Pencil className="w-3 h-3" />
-                                    <span className="text-[11px] font-medium">Edit</span>
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => revokeToken(t.id)}
-                                    aria-label={`Revoke MCP token ${t.label}`}
-                                    title="Revoke key"
-                                    className="p-1 text-slate-400 hover:text-rose-600 dark:hover:text-rose-400"
-                                  >
-                                    <Trash2 className="w-3.5 h-3.5" />
-                                  </button>
-                                </div>
-                              </div>
-
-                              {isRevealed && t.token && (
-                                <div className="flex items-center gap-2 pt-1">
-                                  <code className="flex-1 px-2 py-1 rounded bg-slate-100 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-[11px] font-mono text-slate-800 dark:text-slate-100 overflow-x-auto select-all">
-                                    {t.token}
-                                  </code>
-                                </div>
-                              )}
-                            </div>
-                          )}
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
-            </>
-          )}
-
-          {/* 2. Folder & Per-File Permission Matrix */}
-          <div className="space-y-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/40 dark:bg-slate-900/40 p-4">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex flex-wrap items-center gap-2">
-                <h3 className="text-xs font-semibold text-slate-800 dark:text-slate-100">
-                  {session
-                    ? '2. Folder & File Access Permissions'
-                    : 'Folder & File Access Permissions'}
-                </h3>
-                <div className="inline-flex items-center gap-2 text-[11px] tabular-nums">
-                  <span className="text-sky-600 dark:text-sky-400 font-medium">
-                    {sharedReadOnlyCount} Read
-                  </span>
-                  <span className="text-slate-300 dark:text-slate-700">·</span>
-                  <span className="text-emerald-600 dark:text-emerald-400 font-medium">
-                    {sharedReadWriteCount} R&amp;W
-                  </span>
-                  {sharedDiagramCount > 0 && (
-                    <>
-                      <span className="text-slate-300 dark:text-slate-700">·</span>
-                      <span className="text-indigo-600 dark:text-indigo-400 font-medium">
-                        {sharedDiagramCount} Diagrams
-                      </span>
-                    </>
-                  )}
-                  <span className="text-slate-300 dark:text-slate-700">·</span>
-                  <span className="text-slate-500 dark:text-slate-400">{offCount} Off</span>
-                </div>
-              </div>
-              <div className="flex flex-wrap items-center gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => applyAllPermission('read')}
-                  className="px-2 py-1 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-[11px] font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 whitespace-nowrap"
-                >
-                  All Read-Only
-                </button>
-                <button
-                  type="button"
-                  onClick={() => applyAllPermission('readwrite')}
-                  className="px-2 py-1 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-[11px] font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 whitespace-nowrap"
-                >
-                  All Read & Write
-                </button>
-                <button
-                  type="button"
-                  onClick={() => applyAllPermission('none')}
-                  className="px-2 py-1 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-[11px] font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 whitespace-nowrap"
-                >
-                  Clear All
-                </button>
-                {session && (
-                  <button
-                    type="button"
-                    onClick={handleSyncBridge}
-                    disabled={syncingBridge}
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 whitespace-nowrap"
-                  >
-                    <RefreshCw className={`w-3.5 h-3.5 ${syncingBridge ? 'animate-spin' : ''}`} />
-                    Sync MCP Bridge
-                  </button>
-                )}
-              </div>
-            </div>
-
-            <p className="text-xs text-slate-500 dark:text-slate-400">
-              Colored left borders highlight shared folders and files at a glance (blue = Read,
-              green = Read &amp; Write). Notes set to Off remain zero-knowledge encrypted.
-            </p>
-
-            <div className="flex flex-wrap items-center gap-2">
-              <div className="relative flex-1 min-w-[180px]">
-                <Search className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400" />
-                <input
-                  type="search"
-                  aria-label="Filter MCP folders and notes"
-                  value={filterQuery}
-                  onChange={(e) => setFilterQuery(e.target.value)}
-                  placeholder="Filter folders or notes..."
-                  className="w-full pl-8 pr-3 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-indigo-500/40"
-                />
-              </div>
-
-              <div
-                role="group"
-                aria-label="Filter permission rows by sharing status"
-                className="inline-flex rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 p-0.5 shrink-0"
-              >
-                <button
-                  type="button"
-                  aria-pressed={section2ViewFilter === 'all'}
-                  onClick={() => setSection2ViewFilter('all')}
-                  className={`px-2 py-1 text-[11px] rounded-md transition-colors whitespace-nowrap ${
-                    section2ViewFilter === 'all'
-                      ? 'bg-slate-800 dark:bg-slate-100 text-white dark:text-slate-900 font-semibold'
-                      : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
-                  }`}
-                >
-                  All ({activeNotes.length})
-                </button>
-                <button
-                  type="button"
-                  aria-pressed={section2ViewFilter === 'shared'}
-                  onClick={() => setSection2ViewFilter('shared')}
-                  className={`px-2 py-1 text-[11px] rounded-md transition-colors whitespace-nowrap ${
-                    section2ViewFilter === 'shared'
-                      ? 'bg-emerald-600 text-white font-semibold'
-                      : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
-                  }`}
-                >
-                  Shared ({sharedCount})
-                </button>
-                <button
-                  type="button"
-                  aria-pressed={section2ViewFilter === 'off'}
-                  onClick={() => setSection2ViewFilter('off')}
-                  className={`px-2 py-1 text-[11px] rounded-md transition-colors whitespace-nowrap ${
-                    section2ViewFilter === 'off'
-                      ? 'bg-slate-700 text-white font-semibold'
-                      : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
-                  }`}
-                >
-                  Off ({offCount})
-                </button>
-              </div>
-
-              {allCollapsibleFolderIds.length > 0 && (
-                <button
-                  type="button"
-                  onClick={toggleExpandCollapseAll}
-                  className="px-2 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-[11px] font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 whitespace-nowrap shrink-0"
-                >
-                  {areAnyFoldersExpanded ? 'Collapse All' : 'Expand All'}
-                </button>
-              )}
-            </div>
-
-            <div className="max-h-96 overflow-y-auto divide-y divide-slate-200 dark:divide-slate-800 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950">
-              {folderTree.roots.map((rootNode) => renderFolderBranch(rootNode, 0))}
-
-              {visibleRootNotes.length > 0 && (
-                <div>
-                  <div
-                    className={`flex flex-wrap items-center justify-between gap-2 px-2.5 py-2 transition-colors ${getRowAccentClass(rootPermission, true)}`}
-                  >
-                      <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
-                        <button
-                          type="button"
-                          onClick={() => toggleFolderCollapsed('__root__')}
-                          aria-label="Toggle folder Root Notes"
-                          aria-expanded={!isRootCollapsed}
-                          className="p-0.5 rounded text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
-                        >
-                          {isRootCollapsed ? (
-                            <ChevronRight className="w-3.5 h-3.5" />
-                          ) : (
-                            <ChevronDown className="w-3.5 h-3.5" />
-                          )}
-                        </button>
-                        <VaultIcon
-                          kind="folder"
-                          isOpen={!isRootCollapsed}
-                          className="w-4 h-4 shrink-0 text-slate-400"
-                        />
-                        <button
-                          type="button"
-                          onClick={() => toggleFolderCollapsed('__root__')}
-                          className="text-xs font-semibold text-slate-700 dark:text-slate-200 truncate"
-                        >
-                          Root (Unfiled)
-                        </button>
-                        <span className="text-[11px] text-slate-400 dark:text-slate-500 tabular-nums shrink-0">
-                          {rootSharedCount}/{folderTree.rootNotes.length} shared
-                        </span>
-                        {rootPermission !== 'none' &&
-                          renderLinkedTokensText(
-                            tokens.filter((t) => doesMcpTokenAccessFolder(t, '__root__')),
-                          )}
-                      </div>
-
-                      <AccessSegmentedControl
-                        value={rootPermission}
-                        allowDiagrams={rootAllowDiagrams}
-                        targetLabel="folder Root (Unfiled)"
-                        onChangeLevel={(lvl) =>
-                          onSetFolderMcpPermission(
-                            null,
-                            lvl,
-                            lvl === 'readwrite' ? rootAllowDiagrams : false,
-                          )
-                        }
-                        onToggleDiagrams={() =>
-                          onSetFolderMcpPermission(null, 'readwrite', !rootAllowDiagrams)
-                        }
+                  <div className="flex flex-wrap items-center gap-2">
+                    <div className="relative flex-1 min-w-[180px]">
+                      <Search className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400" />
+                      <input
+                        type="search"
+                        aria-label="Filter folders or notes for this connection"
+                        value={inspectFilterQuery}
+                        onChange={(e) => setInspectFilterQuery(e.target.value)}
+                        placeholder="Filter folders or notes..."
+                        className="w-full pl-8 pr-3 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-indigo-500/40"
                       />
                     </div>
 
-                    {(!isRootCollapsed || section2ViewFilter !== 'all') && (
-                      <div className="divide-y divide-slate-100 dark:divide-slate-800/70">
-                        {visibleRootNotes.map((n) => {
-                          const noteColorMeta = n.color ? FOLDER_COLORS[n.color] : null;
+                    <div className="inline-flex rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 p-0.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => setInspectShowMode('all')}
+                        className={`px-2.5 py-1 text-[11px] rounded-md whitespace-nowrap ${
+                          inspectShowMode === 'all'
+                            ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white font-semibold shadow-xs'
+                            : 'text-slate-500 dark:text-slate-400'
+                        }`}
+                      >
+                        All
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setInspectShowMode('checked')}
+                        className={`px-2.5 py-1 text-[11px] rounded-md whitespace-nowrap ${
+                          inspectShowMode === 'checked'
+                            ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white font-semibold shadow-xs'
+                            : 'text-slate-500 dark:text-slate-400'
+                        }`}
+                      >
+                        Shared here only
+                      </button>
+                    </div>
+                  </div>
+
+                  {renderConnectionAccessTree({
+                    mode: 'inspect',
+                    scoped: inspectIsScoped,
+                    selectedFolderIds: inspectFolderIds,
+                    selectedNoteIds: inspectNoteIds,
+                    query: inspectFilterQuery,
+                    showCheckedOnly: inspectShowMode === 'checked',
+                    onToggleFolders: (ids) => void handleToggleInspectFolders(ids),
+                    onToggleNote: (id) => void handleToggleInspectNote(id),
+                    disabled: savingScopeOrLinks,
+                  })}
+                </div>
+              </div>
+            )}
+
+            {/* VIEW 2: Create New Connection */}
+            {session && viewMode === 'create' && (
+              <form onSubmit={handleCreateConnection} className="space-y-5">
+                <div>
+                  <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
+                    New MCP Connection
+                  </h3>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    Name this agent connection, pick its capabilities, and check the folders or
+                    notes it can access.
+                  </p>
+                </div>
+
+                {createError && (
+                  <div className="px-3 py-2 rounded-lg border border-rose-200 dark:border-rose-900 bg-rose-50 dark:bg-rose-950/40 text-xs text-rose-700 dark:text-rose-300">
+                    {createError}
+                  </div>
+                )}
+
+                <div className="space-y-1.5">
+                  <label
+                    htmlFor="new-mcp-label"
+                    className="block text-xs font-semibold text-slate-700 dark:text-slate-200"
+                  >
+                    Connection Name
+                  </label>
+                  <input
+                    id="new-mcp-label"
+                    type="text"
+                    value={newLabel}
+                    onChange={(e) => setNewLabel(e.target.value)}
+                    placeholder={`e.g. MCP ${tokens.length + 1} (OpenCode / Project A)`}
+                    className="w-full px-3 py-2 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-indigo-500/40"
+                  />
+                </div>
+
+                <div className="space-y-2">
+                  <div className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+                    Capabilities
+                  </div>
+                  <div className="flex flex-wrap items-center gap-4 rounded-xl border border-slate-200 dark:border-slate-800 px-4 py-2.5 text-xs text-slate-700 dark:text-slate-200">
+                    <label className="inline-flex items-center gap-2 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={newScopes.read}
+                        onChange={(e) =>
+                          setNewScopes((prev) => nextScopeState(prev, 'read', e.target.checked))
+                        }
+                        className="h-3.5 w-3.5 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+                      />
+                      <span>Read &amp; Search</span>
+                    </label>
+                    <label className="inline-flex items-center gap-2 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={newScopes.write}
+                        onChange={(e) =>
+                          setNewScopes((prev) => nextScopeState(prev, 'write', e.target.checked))
+                        }
+                        className="h-3.5 w-3.5 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
+                      />
+                      <span>Write &amp; Tag Notes</span>
+                    </label>
+                    <label className="inline-flex items-center gap-2 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={newScopes.write && newScopes.diagrams}
+                        onChange={(e) =>
+                          setNewScopes((prev) =>
+                            nextScopeState(prev, 'diagrams', e.target.checked),
+                          )
+                        }
+                        className="h-3.5 w-3.5 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+                      />
+                      <span>Add / Edit Diagrams</span>
+                    </label>
+                  </div>
+                </div>
+
+                {/* Folder & Note Checkboxes SHOWN by default */}
+                <div className="space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+                      Select Folders &amp; Notes
+                    </span>
+
+                    <div
+                      role="group"
+                      aria-label="New connection folder scope"
+                      className="inline-flex rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 p-0.5 shrink-0"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => setNewLinkMode('custom')}
+                        className={`px-2.5 py-1 text-[11px] rounded-md whitespace-nowrap ${
+                          newLinkMode === 'custom'
+                            ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white font-semibold shadow-xs'
+                            : 'text-slate-500 dark:text-slate-400'
+                        }`}
+                      >
+                        Selected folders &amp; notes
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setNewLinkMode('all')}
+                        className={`px-2.5 py-1 text-[11px] rounded-md whitespace-nowrap ${
+                          newLinkMode === 'all'
+                            ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white font-semibold shadow-xs'
+                            : 'text-slate-500 dark:text-slate-400'
+                        }`}
+                      >
+                        All shared items
+                      </button>
+                    </div>
+                  </div>
+
+                  {newLinkMode === 'custom' ? (
+                    <div className="space-y-2">
+                      <div className="relative">
+                        <Search className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400" />
+                        <input
+                          type="search"
+                          aria-label="Filter folders or notes for new connection"
+                          value={newFilterQuery}
+                          onChange={(e) => setNewFilterQuery(e.target.value)}
+                          placeholder="Filter folders or notes..."
+                          className="w-full pl-8 pr-3 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-indigo-500/40"
+                        />
+                      </div>
+
+                      {renderConnectionAccessTree({
+                        mode: 'create',
+                        scoped: true,
+                        selectedFolderIds: newAllowedFolderIds,
+                        selectedNoteIds: newAllowedNoteIds,
+                        query: newFilterQuery,
+                        onToggleFolders: (ids) =>
+                          setNewAllowedFolderIds((prev) => toggleIdsInList(prev, ids).next),
+                        onToggleNote: (id) =>
+                          setNewAllowedNoteIds((prev) => toggleIdsInList(prev, [id]).next),
+                      })}
+                    </div>
+                  ) : (
+                    <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/40 px-3.5 py-3 text-xs text-slate-600 dark:text-slate-300">
+                      This connection will be able to access any folder or note enabled in{' '}
+                      <strong>Vault Access Overview</strong> ({sharedCount} currently shared).
+                    </div>
+                  )}
+                </div>
+
+                <div className="flex items-center justify-end gap-2 pt-2">
+                  {tokens.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setViewMode('inspect')}
+                      className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+                    >
+                      Cancel
+                    </button>
+                  )}
+                  <button
+                    type="submit"
+                    disabled={creatingToken}
+                    className="px-4 py-2 rounded-lg bg-indigo-600 text-white text-xs font-medium hover:bg-indigo-700 disabled:opacity-50 whitespace-nowrap"
+                  >
+                    {creatingToken ? 'Creating...' : 'Create Connection'}
+                  </button>
+                </div>
+              </form>
+            )}
+
+            {/* VIEW 3: Vault Access Overview */}
+            {viewMode === 'vault' && (
+              <div className="space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
+                      Vault Access Overview
+                    </h3>
+                    <p className="text-xs text-slate-500 dark:text-slate-400">
+                      {sharedCount} shared · {offCount} encrypted/off
+                    </p>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => applyAllVaultPermission('read')}
+                      className="px-2.5 py-1 rounded-md border border-slate-200 dark:border-slate-700 text-[11px] font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 whitespace-nowrap"
+                    >
+                      All Read-Only
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => applyAllVaultPermission('readwrite')}
+                      className="px-2.5 py-1 rounded-md border border-slate-200 dark:border-slate-700 text-[11px] font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 whitespace-nowrap"
+                    >
+                      All Read &amp; Write
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => applyAllVaultPermission('none')}
+                      className="px-2.5 py-1 rounded-md border border-slate-200 dark:border-slate-700 text-[11px] font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 whitespace-nowrap"
+                    >
+                      Clear All
+                    </button>
+                    {session && (
+                      <button
+                        type="button"
+                        onClick={handleSyncBridge}
+                        disabled={syncingBridge}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-slate-200 dark:border-slate-700 text-[11px] font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 whitespace-nowrap"
+                      >
+                        <RefreshCw
+                          className={`w-3 h-3 ${syncingBridge ? 'animate-spin' : ''}`}
+                        />
+                        <span>Sync Bridge</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {testResult && (
+                  <div className="px-3 py-2 rounded-lg border border-indigo-200 dark:border-indigo-900 bg-indigo-50/70 dark:bg-indigo-950/40 text-xs text-indigo-800 dark:text-indigo-200">
+                    {testResult}
+                  </div>
+                )}
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="relative flex-1 min-w-[180px]">
+                    <Search className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400" />
+                    <input
+                      type="search"
+                      aria-label="Filter vault MCP permissions"
+                      value={vaultFilterQuery}
+                      onChange={(e) => setVaultFilterQuery(e.target.value)}
+                      placeholder="Filter folders or notes..."
+                      className="w-full pl-8 pr-3 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-indigo-500/40"
+                    />
+                  </div>
+
+                  <div className="inline-flex rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 p-0.5 shrink-0">
+                    {(['all', 'shared', 'off'] as const).map((mode) => (
+                      <button
+                        key={mode}
+                        type="button"
+                        onClick={() => setVaultViewFilter(mode)}
+                        className={`px-2.5 py-1 text-[11px] rounded-md capitalize whitespace-nowrap ${
+                          vaultViewFilter === mode
+                            ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white font-semibold shadow-xs'
+                            : 'text-slate-500 dark:text-slate-400'
+                        }`}
+                      >
+                        {mode}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="max-h-[430px] overflow-y-auto divide-y divide-slate-200 dark:divide-slate-800 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950">
+                  {folderTree.roots.map((rootNode) => renderVaultOverviewBranch(rootNode, 0))}
+
+                  {folderTree.rootNotes.filter(noteMatchesVaultFilter).length > 0 && (
+                    <div>
+                      <div className="flex items-center justify-between gap-2 px-3 py-2 bg-slate-50/70 dark:bg-slate-900/40">
+                        <span className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+                          Root (Unfiled)
+                        </span>
+                      </div>
+                      {folderTree.rootNotes
+                        .filter(
+                          (n) =>
+                            noteMatchesVaultFilter(n) &&
+                            filterMatchesText(n.title || 'Untitled Note', vaultFilterQuery),
+                        )
+                        .map((n) => {
                           const perm = getEffectiveNoteMcpPermission(n);
                           const allowDiag = getEffectiveNoteAllowDiagrams(n);
                           const titleText = n.title || 'Untitled Note';
-                          const linkedRootNoteTokens =
-                            perm !== 'none' ? tokens.filter((t) => doesMcpTokenAccessNote(t, n)) : [];
+                          const noteColorMeta = n.color ? FOLDER_COLORS[n.color] : null;
+                          const noteTokens =
+                            perm !== 'none'
+                              ? tokens.filter((t) => doesMcpTokenAccessNote(t, n))
+                              : [];
                           return (
                             <div
                               key={n.id}
-                              className={`flex flex-wrap items-center justify-between gap-2 pl-8 pr-3 py-1.5 text-xs transition-colors ${getRowAccentClass(perm, false)}`}
+                              className="flex items-center justify-between gap-2 pl-8 pr-3 py-1.5 text-xs"
                             >
-                              <span className="inline-flex items-center gap-2 min-w-0 flex-wrap text-slate-700 dark:text-slate-200">
+                              <div className="flex items-center gap-2 min-w-0">
                                 <VaultIcon
                                   icon={n.icon}
                                   kind="note"
@@ -1919,172 +2137,43 @@ export const McpModal: React.FC<McpModalProps> = ({
                                     noteColorMeta ? noteColorMeta.iconClass : 'text-slate-400'
                                   }`}
                                 />
-                                <span className="truncate">{titleText}</span>
-                                {noteColorMeta && (
-                                  <span
-                                    className="w-2 h-2 rounded-full shrink-0"
-                                    style={{ backgroundColor: noteColorMeta.swatch }}
-                                    aria-hidden="true"
-                                  />
+                                <span className="text-slate-700 dark:text-slate-200 truncate">
+                                  {titleText}
+                                </span>
+                                {noteTokens.length > 0 && (
+                                  <span className="text-[11px] text-indigo-600 dark:text-indigo-400 truncate">
+                                    · {noteTokens.map((t) => t.label).join(', ')}
+                                  </span>
                                 )}
-                                {perm !== 'none' && renderLinkedTokensText(linkedRootNoteTokens)}
-                              </span>
-
-                              <AccessSegmentedControl
-                                value={perm}
-                                allowDiagrams={allowDiag}
-                                targetLabel={`note ${titleText}`}
-                                onChangeLevel={(lvl) =>
-                                  onSetNotesMcpPermission(
-                                    [n.id],
-                                    lvl,
-                                    lvl === 'readwrite' ? allowDiag : false,
-                                  )
-                                }
-                                onToggleDiagrams={() =>
-                                  onSetNotesMcpPermission([n.id], 'readwrite', !allowDiag)
-                                }
-                              />
+                              </div>
+                              <select
+                                aria-label={`Vault MCP access for note ${titleText}`}
+                                value={toAccessDropdownValue(perm, allowDiag)}
+                                onChange={(e) => {
+                                  const next = fromAccessDropdownValue(
+                                    e.target.value as AccessDropdownValue,
+                                  );
+                                  onSetNotesMcpPermission([n.id], next.permission, next.allowDiagrams);
+                                }}
+                                className="px-2 py-0.5 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-[11px] text-slate-700 dark:text-slate-200 shrink-0"
+                              >
+                                <option value="none">Off</option>
+                                <option value="read">Read Only</option>
+                                <option value="readwrite">Read &amp; Write</option>
+                                <option value="readwrite_diagrams">R&amp;W + Diagrams</option>
+                              </select>
                             </div>
                           );
                         })}
-                      </div>
-                    )}
-                </div>
-              )}
-
-              {activeNotes.length === 0 && activeFolders.length === 0 ? (
-                <div className="px-3 py-4 text-xs text-center text-slate-400">
-                  No notes or folders yet.
-                </div>
-              ) : (
-                section2ViewFilter === 'shared' &&
-                sharedCount === 0 &&
-                !activeFolders.some((f) => f.mcpPermission && f.mcpPermission !== 'none') && (
-                  <div className="px-3 py-4 text-xs text-center text-slate-400">
-                    Nothing is shared with MCP yet. Switch to All to enable folders or notes.
-                  </div>
-                )
-              )}
-            </div>
-          </div>
-
-          {/* Multi-Agent MCP Presets */}
-          <div className="space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <h3 className="text-xs font-semibold text-slate-700 dark:text-slate-200">
-                {session ? '3. Choose Coding Agent Client' : 'Supported Coding Agent Clients'}
-              </h3>
-              <div className="flex flex-wrap items-center gap-2">
-                {session && tokens.some((t) => Boolean(t.token)) && (
-                  <select
-                    aria-label="Active MCP token for configuration"
-                    value={selectedTokenObj?.id ?? ''}
-                    onChange={(e) => setSelectedTokenId(e.target.value)}
-                    className="px-2 py-1 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs text-slate-700 dark:text-slate-200 max-w-[200px]"
-                  >
-                    {tokens
-                      .filter((t) => Boolean(t.token))
-                      .map((t) => (
-                        <option key={t.id} value={t.id}>
-                          Token: {t.label}
-                        </option>
-                      ))}
-                  </select>
-                )}
-                {session && (
-                  <button
-                    type="button"
-                    onClick={handleTestConnection}
-                    disabled={testing}
-                    className="px-2.5 py-1 rounded-md bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 text-xs font-medium hover:opacity-90 whitespace-nowrap"
-                  >
-                    {testing ? 'Testing...' : 'Test MCP Endpoint'}
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={() => copyText(generatedConfig, 'config')}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 whitespace-nowrap"
-                >
-                  {copied === 'config' ? (
-                    <Check className="w-3.5 h-3.5" />
-                  ) : (
-                    <Copy className="w-3.5 h-3.5" />
+                    </div>
                   )}
-                  {copied === 'config' ? 'Copied' : 'Copy Config'}
-                </button>
-              </div>
-            </div>
 
-            {/* Client Tabs */}
-            <div
-              role="tablist"
-              aria-label="MCP client presets"
-              className="flex flex-wrap gap-1.5 p-1 rounded-lg bg-slate-100 dark:bg-slate-800/80"
-            >
-              {MCP_PRESETS.map((preset) => {
-                const active = preset.id === selectedClient;
-                return (
-                  <button
-                    key={preset.id}
-                    type="button"
-                    role="tab"
-                    aria-selected={active}
-                    onClick={() => setSelectedClient(preset.id)}
-                    className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
-                      active
-                        ? 'bg-white dark:bg-slate-950 text-slate-900 dark:text-white shadow-sm'
-                        : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
-                    }`}
-                  >
-                    {preset.name}
-                  </button>
-                );
-              })}
-            </div>
-
-            <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
-              <span>{activePreset.note}</span>
-              <code className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-mono">
-                {activePreset.configPath}
-              </code>
-            </div>
-
-            <pre className="p-3 rounded-lg bg-slate-950 text-slate-100 text-xs font-mono overflow-x-auto border border-slate-800">
-              <code>{generatedConfig}</code>
-            </pre>
-
-            {selectedClient === 'claude-desktop' && (
-              <div className="p-3 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 space-y-1.5 text-xs">
-                <div className="font-medium text-slate-700 dark:text-slate-200">
-                  Option B — Claude Desktop Settings -&gt; Connectors (Add custom connector URL, no Node.js needed):
+                  {activeFolders.length === 0 && activeNotes.length === 0 && (
+                    <div className="px-4 py-6 text-xs text-center text-slate-400">
+                      No notes or folders yet.
+                    </div>
+                  )}
                 </div>
-                <div className="flex items-center gap-2">
-                  <code className="flex-1 px-2 py-1 rounded bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 font-mono text-[11px] text-slate-700 dark:text-slate-200 overflow-x-auto">
-                    {`${origin}/api/mcp?token=${tokenDisplay}`}
-                  </code>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      copyText(`${origin}/api/mcp?token=${tokenDisplay}`, 'desktop-url')
-                    }
-                    className="px-2.5 py-1 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 font-medium inline-flex items-center gap-1 whitespace-nowrap hover:bg-slate-100 dark:hover:bg-slate-800"
-                  >
-                    {copied === 'desktop-url' ? (
-                      <Check className="w-3.5 h-3.5" />
-                    ) : (
-                      <Copy className="w-3.5 h-3.5" />
-                    )}
-                    {copied === 'desktop-url' ? 'Copied' : 'Copy URL'}
-                  </button>
-                </div>
-              </div>
-            )}
-
-            {testResult && (
-              <div className="px-3 py-2 rounded-lg border border-indigo-200 dark:border-indigo-900 bg-indigo-50 dark:bg-indigo-950/40 text-xs text-indigo-800 dark:text-indigo-200">
-                {testResult}
               </div>
             )}
           </div>

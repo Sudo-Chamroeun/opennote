@@ -1773,8 +1773,23 @@ export default function App() {
     return sharedNotes.length;
   };
 
-  const handleSyncMcpBridge = async (): Promise<number> =>
-    syncMcpState(notesRef.current, foldersRef.current);
+  const handleSyncMcpBridge = async (): Promise<number> => {
+    if (vaultCtx) {
+      await saveOfflineVault(
+        vaultCtx.scopeKey,
+        notesRef.current,
+        foldersRef.current,
+        pendingRef.current,
+      );
+      if (
+        vaultCtx.mode === 'server' &&
+        (pendingRef.current.dirtyNoteIds.length > 0 || pendingRef.current.dirtyFolderIds.length > 0)
+      ) {
+        await syncWithServer(notesRef.current, foldersRef.current, pendingRef.current);
+      }
+    }
+    return syncMcpState(notesRef.current, foldersRef.current);
+  };
 
   const handleSetNotesMcpPermission = (
     noteIds: string[],
