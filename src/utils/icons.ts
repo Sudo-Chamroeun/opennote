@@ -2,6 +2,7 @@ import type { VaultIconId } from '../types';
 
 export type VaultIconCategory =
   | 'Default'
+  | 'Zero Dawn AI'
   | 'Horizon & Sci-Fi'
   | 'Chemical Elements'
   | 'Puzzle & Logic'
@@ -18,14 +19,23 @@ export interface VaultIconMeta {
 export const VAULT_ICON_CATALOG: VaultIconMeta[] = [
   { id: 'default', label: 'Standard', category: 'Default', hint: 'Classic folder or note icon' },
 
-  // Horizon Zero Dawn GAIA & Subordinate Functions inspired
-  { id: 'gaia', label: 'GAIA Core', category: 'Horizon & Sci-Fi', hint: 'Circular horizon sprout emblem' },
-  { id: 'signal', label: 'Minerva Signal', category: 'Horizon & Sci-Fi', hint: 'Broadcast tower brackets inside hex' },
-  { id: 'flame', label: 'Hades Ember', category: 'Horizon & Sci-Fi', hint: 'Core flame spire inside hex' },
-  { id: 'forge', label: 'Hephaestus Forge', category: 'Horizon & Sci-Fi', hint: 'Industrial anvil core inside hex' },
-  { id: 'archive', label: 'Apollo Archive', category: 'Horizon & Sci-Fi', hint: 'Knowledge pillar inside hex' },
-  { id: 'orbit', label: 'Quantum Orbit', category: 'Horizon & Sci-Fi', hint: 'Interlocking orbital rings' },
+  // Project Zero Dawn Governing AI & All 9 Subordinate Functions
+  { id: 'gaia', label: 'GAIA', category: 'Zero Dawn AI', hint: 'Governing AI — Earth & rising sprout emblem' },
+  { id: 'signal', label: 'MINERVA', category: 'Zero Dawn AI', hint: 'Code-breaking signal tower inside hex' },
+  { id: 'forge', label: 'HEPHAESTUS', category: 'Zero Dawn AI', hint: 'Forge cauldron flame spire inside hex' },
+  { id: 'peak', label: 'AETHER', category: 'Zero Dawn AI', hint: 'Atmosphere & horizon cloud layers inside hex' },
+  { id: 'wave', label: 'POSEIDON', category: 'Zero Dawn AI', hint: 'Oceanic cresting tide wave inside hex' },
+  { id: 'flora', label: 'DEMETER', category: 'Zero Dawn AI', hint: 'Flora & stepped forest canopy inside hex' },
+  { id: 'paw', label: 'ARTEMIS', category: 'Zero Dawn AI', hint: 'Wildlife fauna paw print inside hex' },
+  { id: 'eleuthia', label: 'ELEUTHIA', category: 'Zero Dawn AI', hint: 'Human cradle & cloning nursery inside hex' },
+  { id: 'archive', label: 'APOLLO', category: 'Zero Dawn AI', hint: 'Knowledge & forward spearhead inside hex' },
+  { id: 'hades', label: 'HADES', category: 'Zero Dawn AI', hint: 'Extinction failsafe core ring inside hex' },
+  { id: 'zero_dawn', label: 'Zero Dawn', category: 'Zero Dawn AI', hint: 'Project Zero Dawn delta prism crest' },
+
+  // Horizon & Sci-Fi Tech
   { id: 'cyberhex', label: 'Focus Mesh', category: 'Horizon & Sci-Fi', hint: 'Triangulated Focus reticle hex' },
+  { id: 'orbit', label: 'Quantum Orbit', category: 'Horizon & Sci-Fi', hint: 'Interlocking orbital rings' },
+  { id: 'flame', label: 'Cauldron Core', category: 'Horizon & Sci-Fi', hint: 'Thermal Cauldron spark inside hex' },
 
   // Famous Chemical Elements & Molecular Geometry
   { id: 'hydrogen', label: 'Hydrogen (H)', category: 'Chemical Elements', hint: 'Element 1 single-electron shell' },
@@ -34,7 +44,7 @@ export const VAULT_ICON_CATALOG: VaultIconMeta[] = [
   { id: 'carbon', label: 'Carbon (C)', category: 'Chemical Elements', hint: 'Element 6 tetrahedral bond node' },
   { id: 'gold', label: 'Gold (Au)', category: 'Chemical Elements', hint: 'Element 79 solar alchemical crest' },
   { id: 'benzene', label: 'Benzene Ring', category: 'Chemical Elements', hint: 'Aromatic C6H6 hexagon ring' },
-  { id: 'dna', label: 'Eleuthia Helix', category: 'Chemical Elements', hint: 'Double-helix life strand' },
+  { id: 'dna', label: 'DNA Helix', category: 'Chemical Elements', hint: 'Double-helix genetic strand' },
   { id: 'crystal', label: 'Crystal Lattice', category: 'Chemical Elements', hint: 'Faceted mineral crystal' },
   { id: 'isotope', label: 'Element Shell', category: 'Chemical Elements', hint: 'Atomic nucleus & hex shell' },
   { id: 'beaker', label: 'Synthesis Flask', category: 'Chemical Elements', hint: 'Laboratory reagent vessel' },
@@ -50,21 +60,15 @@ export const VAULT_ICON_CATALOG: VaultIconMeta[] = [
   { id: 'cool', label: 'Cool Emoji', category: 'Human & Emoji', hint: 'Shades expression glyph' },
   { id: 'person', label: 'Human Profile', category: 'Human & Emoji', hint: 'Clean user/person silhouette' },
   { id: 'brain', label: 'Human Mind', category: 'Human & Emoji', hint: 'Neural hemispheres & insight' },
-
-  // Nature & Biosphere
-  { id: 'wave', label: 'Poseidon Wave', category: 'Nature', hint: 'Cresting ocean tide inside hex' },
-  { id: 'peak', label: 'Aether Horizon', category: 'Nature', hint: 'Mountain ridge & sky inside hex' },
-  { id: 'flora', label: 'Demeter Flora', category: 'Nature', hint: 'Botanical stem & leaf inside hex' },
-  { id: 'paw', label: 'Artemis Fauna', category: 'Nature', hint: 'Wild track print inside hex' },
 ];
 
 export const VAULT_ICON_CATEGORIES: VaultIconCategory[] = [
   'Default',
+  'Zero Dawn AI',
   'Horizon & Sci-Fi',
   'Chemical Elements',
   'Puzzle & Logic',
   'Human & Emoji',
-  'Nature',
 ];
 
 const VALID_ICON_SET = new Set<string>(VAULT_ICON_CATALOG.map((item) => item.id));

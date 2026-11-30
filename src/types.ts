@@ -20,6 +20,7 @@ export type ShapeColor =
 export interface DiagramNode {
   id: string;
   kind: ShapeKind;
+  icon?: VaultIconId;
   x: number;
   y: number;
   width: number;
@@ -74,6 +75,9 @@ export type VaultIconId =
   | 'peak'
   | 'flora'
   | 'paw'
+  | 'eleuthia'
+  | 'hades'
+  | 'zero_dawn'
   | 'dna'
   | 'orbit'
   | 'cyberhex'

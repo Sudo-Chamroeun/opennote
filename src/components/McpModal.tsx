@@ -1,12 +1,9 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
   ChevronDown,
   ChevronRight,
   Copy,
-  FileText,
-  Folder,
-  FolderOpen,
   KeyRound,
   Pencil,
   Plug,
@@ -16,12 +13,14 @@ import {
   X,
 } from 'lucide-react';
 import type { AuthSession, FolderItem, McpTokenInfo, NoteItem } from '../types';
+import { getVaultIconMeta } from '../utils/icons';
 import {
   FOLDER_COLORS,
   buildFolderTree,
   getFolderMcpStats,
   type FolderTreeNode,
 } from '../utils/vault';
+import { VaultIcon } from './VaultIcons';
 
 interface McpModalProps {
   isOpen: boolean;
@@ -260,6 +259,9 @@ export const McpModal: React.FC<McpModalProps> = ({
     [folders, activeNotes],
   );
 
+  const onSyncMcpBridgeRef = useRef(onSyncMcpBridge);
+  onSyncMcpBridgeRef.current = onSyncMcpBridge;
+
   useEffect(() => {
     if (!isOpen || !session) return;
     fetch('/api/mcp-tokens', {
@@ -269,6 +271,11 @@ export const McpModal: React.FC<McpModalProps> = ({
       .then((data) => setTokens(data.tokens ?? []))
       .catch(() => {});
   }, [isOpen, session]);
+
+  useEffect(() => {
+    if (!isOpen || !session || sharedCount === 0) return;
+    void onSyncMcpBridgeRef.current();
+  }, [isOpen, session, sharedCount]);
 
   if (!isOpen) return null;
 
@@ -430,14 +437,16 @@ export const McpModal: React.FC<McpModalProps> = ({
                 <ChevronDown className="w-3.5 h-3.5" />
               )}
             </button>
-            {isCollapsed ? (
-              <Folder className={`w-4 h-4 shrink-0 ${colorMeta.iconClass}`} />
-            ) : (
-              <FolderOpen className={`w-4 h-4 shrink-0 ${colorMeta.iconClass}`} />
-            )}
+            <VaultIcon
+              icon={node.folder.icon}
+              kind="folder"
+              isOpen={!isCollapsed}
+              className={`w-4 h-4 shrink-0 ${colorMeta.iconClass}`}
+            />
             <button
               type="button"
               onClick={() => toggleFolderCollapsed(node.folder.id)}
+              title={`${node.folder.name} (${getVaultIconMeta(node.folder.icon).label})`}
               className="text-xs font-semibold text-slate-800 dark:text-slate-100 truncate text-left"
             >
               {node.folder.name}
@@ -466,24 +475,40 @@ export const McpModal: React.FC<McpModalProps> = ({
 
         {!isCollapsed && (
           <div className="divide-y divide-slate-100 dark:divide-slate-800/70">
-            {visibleNotes.map((n) => (
-              <label
-                key={n.id}
-                className={`flex items-center justify-between gap-3 pr-3 py-1.5 text-xs cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800/30 ${noteIndentClass}`}
-              >
-                <span className="inline-flex items-center gap-2 min-w-0 text-slate-700 dark:text-slate-200">
-                  <FileText className="w-3.5 h-3.5 shrink-0 text-slate-400" />
-                  <span className="truncate">{n.title || 'Untitled Note'}</span>
-                </span>
-                <input
-                  type="checkbox"
-                  checked={Boolean(n.exposeToMcp)}
-                  onChange={() => onToggleNoteMcp(n.id)}
-                  aria-label={`Include note ${n.title || 'Untitled Note'} in MCP`}
-                  className="h-4 w-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500 shrink-0"
-                />
-              </label>
-            ))}
+            {visibleNotes.map((n) => {
+              const noteColorMeta = n.color ? FOLDER_COLORS[n.color] : null;
+              return (
+                <label
+                  key={n.id}
+                  className={`flex items-center justify-between gap-3 pr-3 py-1.5 text-xs cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800/30 ${noteIndentClass}`}
+                >
+                  <span className="inline-flex items-center gap-2 min-w-0 text-slate-700 dark:text-slate-200">
+                    <VaultIcon
+                      icon={n.icon}
+                      kind="note"
+                      className={`w-3.5 h-3.5 shrink-0 ${
+                        noteColorMeta ? noteColorMeta.iconClass : 'text-slate-400'
+                      }`}
+                    />
+                    <span className="truncate">{n.title || 'Untitled Note'}</span>
+                    {noteColorMeta && (
+                      <span
+                        className="w-2 h-2 rounded-full shrink-0"
+                        style={{ backgroundColor: noteColorMeta.swatch }}
+                        aria-hidden="true"
+                      />
+                    )}
+                  </span>
+                  <input
+                    type="checkbox"
+                    checked={Boolean(n.exposeToMcp)}
+                    onChange={() => onToggleNoteMcp(n.id)}
+                    aria-label={`Include note ${n.title || 'Untitled Note'} in MCP`}
+                    className="h-4 w-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500 shrink-0"
+                  />
+                </label>
+              );
+            })}
             {node.children.map((child) => renderFolderBranch(child, depth + 1))}
           </div>
         )}
@@ -759,7 +784,11 @@ export const McpModal: React.FC<McpModalProps> = ({
                           <ChevronDown className="w-3.5 h-3.5" />
                         )}
                       </button>
-                      <Folder className="w-4 h-4 shrink-0 text-slate-400" />
+                      <VaultIcon
+                        kind="folder"
+                        isOpen={!isRootCollapsed}
+                        className="w-4 h-4 shrink-0 text-slate-400"
+                      />
                       <button
                         type="button"
                         onClick={() => toggleFolderCollapsed('__root__')}
@@ -788,24 +817,40 @@ export const McpModal: React.FC<McpModalProps> = ({
 
                   {!isRootCollapsed && (
                     <div className="divide-y divide-slate-100 dark:divide-slate-800/70">
-                      {visibleRootNotes.map((n) => (
-                        <label
-                          key={n.id}
-                          className="flex items-center justify-between gap-3 pl-8 pr-3 py-1.5 text-xs cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800/30"
-                        >
-                          <span className="inline-flex items-center gap-2 min-w-0 text-slate-700 dark:text-slate-200">
-                            <FileText className="w-3.5 h-3.5 shrink-0 text-slate-400" />
-                            <span className="truncate">{n.title || 'Untitled Note'}</span>
-                          </span>
-                          <input
-                            type="checkbox"
-                            checked={Boolean(n.exposeToMcp)}
-                            onChange={() => onToggleNoteMcp(n.id)}
-                            aria-label={`Include note ${n.title || 'Untitled Note'} in MCP`}
-                            className="h-4 w-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500 shrink-0"
-                          />
-                        </label>
-                      ))}
+                      {visibleRootNotes.map((n) => {
+                        const noteColorMeta = n.color ? FOLDER_COLORS[n.color] : null;
+                        return (
+                          <label
+                            key={n.id}
+                            className="flex items-center justify-between gap-3 pl-8 pr-3 py-1.5 text-xs cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800/30"
+                          >
+                            <span className="inline-flex items-center gap-2 min-w-0 text-slate-700 dark:text-slate-200">
+                              <VaultIcon
+                                icon={n.icon}
+                                kind="note"
+                                className={`w-3.5 h-3.5 shrink-0 ${
+                                  noteColorMeta ? noteColorMeta.iconClass : 'text-slate-400'
+                                }`}
+                              />
+                              <span className="truncate">{n.title || 'Untitled Note'}</span>
+                              {noteColorMeta && (
+                                <span
+                                  className="w-2 h-2 rounded-full shrink-0"
+                                  style={{ backgroundColor: noteColorMeta.swatch }}
+                                  aria-hidden="true"
+                                />
+                              )}
+                            </span>
+                            <input
+                              type="checkbox"
+                              checked={Boolean(n.exposeToMcp)}
+                              onChange={() => onToggleNoteMcp(n.id)}
+                              aria-label={`Include note ${n.title || 'Untitled Note'} in MCP`}
+                              className="h-4 w-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500 shrink-0"
+                            />
+                          </label>
+                        );
+                      })}
                     </div>
                   )}
                 </div>

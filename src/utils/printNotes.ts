@@ -1,5 +1,12 @@
 import type { ConceptDiagram, FolderItem, NoteItem } from '../types';
-import { SHAPE_COLORS, getShapePath, resolveEdgeGeometry } from './diagram';
+import {
+  SHAPE_COLORS,
+  getDiagramNodeIconPlacement,
+  getShapePath,
+  getShapeTextBounds,
+  resolveEdgeGeometry,
+} from './diagram';
+import { renderVaultIconSvgMarkup } from './iconSvg';
 import { parseMarkdownBlocks, type MarkdownBlock } from './markdown';
 
 function escapeHtml(raw: string): string {
@@ -102,9 +109,28 @@ function renderConceptSvgHtml(diagram: ConceptDiagram): string {
         const path = getShapePath(node.kind, node.width, node.height);
         shapeEl = `<path d="${path}" fill="${palette.fillLight}" stroke="${palette.strokeLight}" stroke-width="1.75" stroke-linejoin="round" />`;
       }
+      const hasIcon = Boolean(node.icon && node.icon !== 'default');
+      const hasLabel = Boolean(node.label.trim());
+      const iconPos =
+        hasIcon && node.icon
+          ? getDiagramNodeIconPlacement(node.kind, node.width, node.height, hasLabel)
+          : null;
+      const iconSvg =
+        iconPos && node.icon
+          ? `<g transform="translate(${iconPos.x}, ${iconPos.y}) scale(${(iconPos.size / 24).toFixed(
+              3,
+            )})" fill="none" stroke="${palette.strokeLight}" color="${
+              palette.strokeLight
+            }" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round">${renderVaultIconSvgMarkup(
+              node.icon,
+            )}</g>`
+          : '';
+      const textBounds = getShapeTextBounds(node.kind, node.width, node.height, hasIcon);
+      const textY = hasIcon ? textBounds.y + Math.min(textBounds.height / 2, 13) : node.height / 2;
       return `<g transform="translate(${node.x}, ${node.y})">
         ${shapeEl}
-        <text x="${node.width / 2}" y="${node.height / 2}" text-anchor="middle" dominant-baseline="central" font-size="${
+        ${iconSvg}
+        <text x="${node.width / 2}" y="${textY}" text-anchor="middle" dominant-baseline="central" font-size="${
           node.fontSize ?? 13
         }" font-weight="500" fill="${palette.textLight}">${escapeHtml(node.label)}</text>
       </g>`;

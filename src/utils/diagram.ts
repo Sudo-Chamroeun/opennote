@@ -5,7 +5,9 @@ import type {
   EdgeAnchorSide,
   ShapeColor,
   ShapeKind,
+  VaultIconId,
 } from '../types';
+import { getVaultIconMeta, isValidVaultIconId } from './icons';
 
 export interface Point {
   x: number;
@@ -124,6 +126,69 @@ export function createDefaultNode(kind: ShapeKind, x: number, y: number, index =
   };
 }
 
+const ICON_SHAPE_PRESETS: Partial<
+  Record<VaultIconId, { kind: ShapeKind; color: ShapeColor; w?: number; h?: number }>
+> = {
+  gaia: { kind: 'circle', color: 'emerald', w: 120, h: 114 },
+  signal: { kind: 'hexagon', color: 'violet', w: 146, h: 102 },
+  forge: { kind: 'hexagon', color: 'rose', w: 150, h: 102 },
+  peak: { kind: 'hexagon', color: 'amber', w: 146, h: 102 },
+  wave: { kind: 'hexagon', color: 'indigo', w: 146, h: 102 },
+  flora: { kind: 'hexagon', color: 'emerald', w: 146, h: 102 },
+  paw: { kind: 'hexagon', color: 'violet', w: 146, h: 102 },
+  eleuthia: { kind: 'hexagon', color: 'rose', w: 146, h: 102 },
+  archive: { kind: 'hexagon', color: 'indigo', w: 146, h: 102 },
+  hades: { kind: 'hexagon', color: 'slate', w: 146, h: 102 },
+  zero_dawn: { kind: 'triangle', color: 'indigo', w: 144, h: 124 },
+  cyberhex: { kind: 'hexagon', color: 'indigo', w: 146, h: 102 },
+  orbit: { kind: 'circle', color: 'violet', w: 120, h: 114 },
+  flame: { kind: 'hexagon', color: 'rose', w: 146, h: 102 },
+  hydrogen: { kind: 'circle', color: 'indigo', w: 120, h: 114 },
+  uranium: { kind: 'circle', color: 'emerald', w: 120, h: 114 },
+  oxygen: { kind: 'circle', color: 'indigo', w: 120, h: 114 },
+  carbon: { kind: 'hexagon', color: 'slate', w: 146, h: 102 },
+  gold: { kind: 'hexagon', color: 'amber', w: 146, h: 102 },
+  benzene: { kind: 'hexagon', color: 'amber', w: 146, h: 102 },
+  dna: { kind: 'rounded', color: 'emerald', w: 140, h: 98 },
+  crystal: { kind: 'diamond', color: 'violet', w: 146, h: 114 },
+  isotope: { kind: 'hexagon', color: 'indigo', w: 146, h: 102 },
+  beaker: { kind: 'rounded', color: 'emerald', w: 140, h: 98 },
+  puzzle: { kind: 'puzzle', color: 'amber', w: 152, h: 106 },
+  puzzle_duo: { kind: 'rounded', color: 'amber', w: 140, h: 98 },
+  tangram: { kind: 'square', color: 'indigo', w: 132, h: 98 },
+  smile: { kind: 'circle', color: 'amber', w: 120, h: 114 },
+  wink: { kind: 'circle', color: 'rose', w: 120, h: 114 },
+  cool: { kind: 'circle', color: 'indigo', w: 120, h: 114 },
+  person: { kind: 'rounded', color: 'slate', w: 140, h: 98 },
+  brain: { kind: 'rounded', color: 'violet', w: 140, h: 98 },
+};
+
+export function createIconShapeNode(
+  icon: VaultIconId,
+  x: number,
+  y: number,
+): DiagramNode {
+  const meta = getVaultIconMeta(icon);
+  const preset = ICON_SHAPE_PRESETS[icon] ?? {
+    kind: 'rounded' as ShapeKind,
+    color: 'indigo' as ShapeColor,
+    w: 140,
+    h: 98,
+  };
+  return {
+    id: `node_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+    kind: preset.kind,
+    ...(icon !== 'default' ? { icon } : {}),
+    x: Math.round(x),
+    y: Math.round(y),
+    width: preset.w ?? 140,
+    height: preset.h ?? 98,
+    label: icon === 'default' ? 'Concept' : meta.label,
+    color: preset.color,
+    fontSize: 12,
+  };
+}
+
 export function createEdge(
   fromId?: string,
   toId?: string,
@@ -205,11 +270,88 @@ export function getShapePath(kind: ShapeKind, w: number, h: number): string {
   }
 }
 
+export function getDiagramNodeIconPlacement(
+  kind: ShapeKind,
+  w: number,
+  h: number,
+  hasLabel: boolean,
+): { x: number; y: number; size: number } {
+  const minDim = Math.min(w, h);
+  if (!hasLabel) {
+    const size = Math.max(24, Math.min(54, Math.round(minDim * 0.48)));
+    const cy = kind === 'triangle' ? h * 0.62 : kind === 'cylinder' ? h * 0.56 : h * 0.5;
+    return {
+      x: Math.round(w / 2 - size / 2),
+      y: Math.round(cy - size / 2),
+      size,
+    };
+  }
+  const size = Math.max(20, Math.min(40, Math.round(minDim * (kind === 'triangle' ? 0.27 : 0.34))));
+  const cy =
+    kind === 'triangle'
+      ? Math.max(size / 2 + 24, h * 0.44)
+      : kind === 'cylinder'
+        ? Math.max(size / 2 + Math.min(14, h * 0.18) + 6, h * 0.44)
+        : kind === 'diamond'
+          ? Math.max(size / 2 + 12, h * 0.36)
+          : Math.max(size / 2 + 10, h * 0.34);
+  return {
+    x: Math.round(w / 2 - size / 2),
+    y: Math.round(cy - size / 2),
+    size,
+  };
+}
+
 export function getShapeTextBounds(
   kind: ShapeKind,
   w: number,
   h: number,
+  hasIcon = false,
 ): { x: number; y: number; width: number; height: number } {
+  if (hasIcon) {
+    switch (kind) {
+      case 'triangle':
+        return {
+          x: Math.round(w * 0.21),
+          y: Math.round(h * 0.62),
+          width: Math.max(36, Math.round(w * 0.58)),
+          height: Math.max(20, Math.round(h * 0.3)),
+        };
+      case 'diamond':
+        return {
+          x: Math.round(w * 0.18),
+          y: Math.round(h * 0.54),
+          width: Math.max(36, Math.round(w * 0.64)),
+          height: Math.max(20, Math.round(h * 0.32)),
+        };
+      case 'puzzle': {
+        const padX = Math.max(18, Math.round(w * 0.16));
+        return {
+          x: padX,
+          y: Math.round(h * 0.54),
+          width: Math.max(36, w - padX * 2),
+          height: Math.max(20, Math.round(h * 0.32)),
+        };
+      }
+      case 'hexagon': {
+        const inset = Math.round(Math.min(w * 0.2, 26) + 4);
+        return {
+          x: inset,
+          y: Math.round(h * 0.55),
+          width: Math.max(36, w - inset * 2),
+          height: Math.max(20, Math.round(h * 0.38)),
+        };
+      }
+      default:
+        return {
+          x: 10,
+          y: Math.round(h * 0.55),
+          width: Math.max(36, w - 20),
+          height: Math.max(20, Math.round(h * 0.38)),
+        };
+    }
+  }
+
   switch (kind) {
     case 'puzzle': {
       const padX = Math.max(18, Math.round(w * 0.16));
@@ -952,7 +1094,12 @@ export function parseConceptJson(raw: string): ConceptDiagram | null {
     return {
       id: typeof parsed.id === 'string' ? parsed.id : `diag_${Date.now().toString(36)}`,
       title: typeof parsed.title === 'string' ? parsed.title : 'Concept Diagram',
-      nodes: parsed.nodes,
+      nodes: parsed.nodes.map((node) => ({
+        ...node,
+        ...(isValidVaultIconId(node.icon) && node.icon !== 'default'
+          ? { icon: node.icon }
+          : { icon: undefined }),
+      })),
       edges: parsed.edges,
     };
   } catch {

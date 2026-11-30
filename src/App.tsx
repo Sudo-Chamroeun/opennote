@@ -1031,6 +1031,9 @@ export default function App() {
     setFolders(nextFolders);
     setPending(nextPending);
     persistLocal(notesRef.current, nextFolders, nextPending);
+    if (vaultCtx?.session && notesRef.current.some((n) => !n.deleted && n.exposeToMcp)) {
+      void handleSyncMcpBridge();
+    }
   };
 
   const handleChangeFolderColor = (folderId: string, color: FolderColor) => {
@@ -1119,6 +1122,9 @@ export default function App() {
     setNotes(nextNotes);
     setPending(nextPending);
     persistLocal(nextNotes, nextFolders, nextPending);
+    if (vaultCtx?.session && nextNotes.some((n) => !n.deleted && n.exposeToMcp)) {
+      void handleSyncMcpBridge();
+    }
   };
 
   const handleMoveNote = (noteId: string, targetFolderId: string | null) => {
@@ -1128,6 +1134,9 @@ export default function App() {
       updatedAt: Date.now(),
       version: prev.version + 1,
     }));
+    if (vaultCtx?.session && notesRef.current.some((n) => !n.deleted && n.exposeToMcp)) {
+      void handleSyncMcpBridge();
+    }
   };
 
   const handleMoveFolder = (folderId: string, targetParentId: string | null) => {
@@ -1147,6 +1156,9 @@ export default function App() {
     setFolders(nextFolders);
     setPending(nextPending);
     persistLocal(notesRef.current, nextFolders, nextPending);
+    if (vaultCtx?.session && notesRef.current.some((n) => !n.deleted && n.exposeToMcp)) {
+      void handleSyncMcpBridge();
+    }
   };
 
   const handleImportBundle = (

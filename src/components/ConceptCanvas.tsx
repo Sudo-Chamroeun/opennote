@@ -27,13 +27,16 @@ import type {
   ShapeColor,
   ShapeKind,
   ThemeMode,
+  VaultIconId,
 } from '../types';
 import {
   SHAPE_CATALOG,
   SHAPE_COLORS,
   createDefaultNode,
   createEdge,
+  createIconShapeNode,
   findNearestNodeAnchor,
+  getDiagramNodeIconPlacement,
   getNodeCenter,
   getShapePath,
   getShapeTextBounds,
@@ -43,6 +46,13 @@ import {
   type AlignmentGuide,
   type Point,
 } from '../utils/diagram';
+import {
+  VAULT_ICON_CATALOG,
+  VAULT_ICON_CATEGORIES,
+  getVaultIconMeta,
+  type VaultIconCategory,
+} from '../utils/icons';
+import { VaultIcon, renderVaultIconGlyphNodes } from './VaultIcons';
 
 interface ConceptCanvasProps {
   diagram: ConceptDiagram;
@@ -220,6 +230,7 @@ export const ConceptCanvas: React.FC<ConceptCanvasProps> = ({
   const [snapToGrid, setSnapToGrid] = useState(true);
   const [zoom, setZoom] = useState(1);
   const [alignGuides, setAlignGuides] = useState<AlignmentGuide[]>([]);
+  const [iconShapeCategory, setIconShapeCategory] = useState<'All' | VaultIconCategory>('All');
 
   const [dragState, setDragState] = useState<
     | {
@@ -755,6 +766,19 @@ export const ConceptCanvas: React.FC<ConceptCanvasProps> = ({
     }
   };
 
+  const addIconShape = (iconId: VaultIconId) => {
+    if (!onChange) return;
+    const col = diagram.nodes.length % 3;
+    const row = Math.floor(diagram.nodes.length / 3) % 3;
+    const node = createIconShapeNode(iconId, 44 + col * 192, 48 + row * 124);
+    onChange({ ...diagram, nodes: [...diagram.nodes, node] });
+    setSelectedNodeId(node.id);
+    setSelectedEdgeId(null);
+    setEditingEdgeId(null);
+    setEditingNodeId(null);
+    setTool('select');
+  };
+
   const addFreeArrow = () => {
     if (!onChange) return;
     const maxBottom = diagram.nodes.reduce(
@@ -949,7 +973,24 @@ export const ConceptCanvas: React.FC<ConceptCanvasProps> = ({
           const isSelected = selectedNodeId === node.id;
           const isSource = connectFromId === node.id;
           const isEditingThis = !readOnly && editingNodeId === node.id;
-          const box = getShapeTextBounds(node.kind, node.width, node.height);
+          const hasIcon = Boolean(node.icon && node.icon !== 'default');
+          const iconStroke = isSource
+            ? '#0ea5e9'
+            : isSelected
+              ? '#4f46e5'
+              : theme === 'dark'
+                ? palette.strokeDark
+                : palette.strokeLight;
+          const iconPlacement =
+            hasIcon && node.icon
+              ? getDiagramNodeIconPlacement(
+                  node.kind,
+                  node.width,
+                  node.height,
+                  Boolean(node.label.trim()) || isEditingThis,
+                )
+              : null;
+          const box = getShapeTextBounds(node.kind, node.width, node.height, hasIcon);
 
           return (
             <g
@@ -978,6 +1019,23 @@ export const ConceptCanvas: React.FC<ConceptCanvasProps> = ({
               }
             >
               {renderShapeSvg(node, theme, isSelected, isSource, readOnly)}
+              {hasIcon && iconPlacement && node.icon && (
+                <g
+                  data-testid={`diagram-node-icon-${node.icon}`}
+                  transform={`translate(${iconPlacement.x}, ${iconPlacement.y}) scale(${(
+                    iconPlacement.size / 24
+                  ).toFixed(3)})`}
+                  fill="none"
+                  stroke={iconStroke}
+                  strokeWidth={1.65}
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  style={{ color: iconStroke }}
+                  className="pointer-events-none"
+                >
+                  {renderVaultIconGlyphNodes(node.icon)}
+                </g>
+              )}
               <foreignObject x={box.x} y={box.y} width={box.width} height={box.height}>
                 {isEditingThis ? (
                   <textarea
@@ -1008,7 +1066,9 @@ export const ConceptCanvas: React.FC<ConceptCanvasProps> = ({
                   />
                 ) : (
                   <div
-                    className="w-full h-full flex items-center justify-center text-center leading-tight font-medium break-words overflow-hidden pointer-events-none whitespace-pre-wrap"
+                    className={`w-full h-full flex ${
+                      hasIcon ? 'items-start pt-0.5' : 'items-center'
+                    } justify-center text-center leading-tight font-medium break-words overflow-hidden pointer-events-none whitespace-pre-wrap`}
                     style={{
                       color: textColor,
                       fontSize: `${node.fontSize ?? 13}px`,
@@ -1433,7 +1493,7 @@ export const ConceptCanvas: React.FC<ConceptCanvasProps> = ({
         {/* Left Shape Palette Rail */}
         <aside
           aria-label="Diagram tools and shapes"
-          className="md:w-44 shrink-0 border-b md:border-b-0 md:border-r border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/70 p-2.5 space-y-3"
+          className="md:w-56 shrink-0 border-b md:border-b-0 md:border-r border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/70 p-2.5 space-y-3 max-h-64 md:max-h-[480px] overflow-y-auto"
         >
           <div className="space-y-1">
             <div className="px-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
@@ -1488,7 +1548,7 @@ export const ConceptCanvas: React.FC<ConceptCanvasProps> = ({
             <div className="px-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
               Add Shape
             </div>
-            <div className="grid grid-cols-3 sm:grid-cols-5 md:grid-cols-1 gap-1">
+            <div className="grid grid-cols-3 md:grid-cols-2 gap-1">
               {SHAPE_CATALOG.map((item) => {
                 const Icon = SHAPE_ICONS[item.kind];
                 return (
@@ -1497,13 +1557,69 @@ export const ConceptCanvas: React.FC<ConceptCanvasProps> = ({
                     type="button"
                     onClick={() => addShape(item.kind)}
                     aria-label={`Add ${item.label} shape`}
-                    className="flex items-center gap-2 px-2.5 py-1.5 rounded-md text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-white dark:hover:bg-slate-800 border border-transparent hover:border-slate-200 dark:hover:border-slate-700 transition-colors text-left"
+                    className="flex items-center gap-1.5 px-2 py-1.5 rounded-md text-[11px] font-medium text-slate-700 dark:text-slate-200 hover:bg-white dark:hover:bg-slate-800 border border-transparent hover:border-slate-200 dark:hover:border-slate-700 transition-colors text-left"
                   >
                     <Icon className="w-3.5 h-3.5 shrink-0 text-indigo-600 dark:text-indigo-400" />
                     <span className="truncate">{item.label}</span>
                   </button>
                 );
               })}
+            </div>
+          </div>
+
+          <div className="space-y-1.5 pt-1 border-t border-slate-200/80 dark:border-slate-800/80">
+            <div className="px-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+              Icon Shapes
+            </div>
+            <div className="flex flex-wrap gap-1">
+              {(
+                [
+                  { id: 'All', label: 'All' },
+                  { id: 'Zero Dawn AI', label: 'Zero Dawn' },
+                  { id: 'Horizon & Sci-Fi', label: 'Sci-Fi' },
+                  { id: 'Chemical Elements', label: 'Elements' },
+                  { id: 'Puzzle & Logic', label: 'Puzzle' },
+                  { id: 'Human & Emoji', label: 'Human' },
+                ] as Array<{ id: 'All' | VaultIconCategory; label: string }>
+              ).map((tab) => {
+                const active = iconShapeCategory === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setIconShapeCategory(tab.id)}
+                    className={`px-1.5 py-0.5 rounded text-[10px] font-medium transition-colors whitespace-nowrap ${
+                      active
+                        ? 'bg-indigo-600 text-white'
+                        : 'bg-slate-200/70 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                );
+              })}
+            </div>
+            <div className="grid grid-cols-2 gap-1 max-h-52 overflow-y-auto pr-0.5">
+              {VAULT_ICON_CATALOG.filter(
+                (item) =>
+                  item.id !== 'default' &&
+                  (iconShapeCategory === 'All' || item.category === iconShapeCategory),
+              ).map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => addIconShape(item.id)}
+                  aria-label={`Add ${item.label} icon shape`}
+                  title={`${item.label} — ${item.hint}`}
+                  className="flex items-center gap-1.5 px-1.5 py-1.5 rounded-md text-[11px] font-medium text-slate-700 dark:text-slate-200 hover:bg-white dark:hover:bg-slate-800 border border-transparent hover:border-slate-200 dark:hover:border-slate-700 transition-colors text-left"
+                >
+                  <VaultIcon
+                    icon={item.id}
+                    className="w-3.5 h-3.5 shrink-0 text-indigo-600 dark:text-indigo-400"
+                  />
+                  <span className="truncate">{item.label}</span>
+                </button>
+              ))}
             </div>
           </div>
         </aside>
@@ -1519,8 +1635,12 @@ export const ConceptCanvas: React.FC<ConceptCanvasProps> = ({
           {selectedNode ? (
             <>
               <div className="flex items-center justify-between">
-                <span className="font-semibold text-slate-800 dark:text-slate-100 capitalize">
-                  {selectedNode.kind === 'label' ? 'Text Label' : `${selectedNode.kind} Shape`}
+                <span className="font-semibold text-slate-800 dark:text-slate-100 capitalize truncate">
+                  {selectedNode.icon && selectedNode.icon !== 'default'
+                    ? `${getVaultIconMeta(selectedNode.icon).label} · ${selectedNode.kind}`
+                    : selectedNode.kind === 'label'
+                      ? 'Text Label'
+                      : `${selectedNode.kind} Shape`}
                 </span>
                 <div className="flex items-center gap-1">
                   <button
@@ -1610,6 +1730,38 @@ export const ConceptCanvas: React.FC<ConceptCanvasProps> = ({
                     ))}
                   </select>
                 </div>
+              </div>
+
+              <div className="space-y-1">
+                <label
+                  htmlFor="inspector-node-icon"
+                  className="block font-medium text-slate-600 dark:text-slate-300"
+                >
+                  Icon Emblem
+                </label>
+                <select
+                  id="inspector-node-icon"
+                  aria-label="Selected shape icon emblem"
+                  value={selectedNode.icon ?? 'default'}
+                  onChange={(e) => {
+                    const nextIcon = e.target.value as VaultIconId;
+                    updateNode(selectedNode.id, {
+                      icon: nextIcon === 'default' ? undefined : nextIcon,
+                    });
+                  }}
+                  className="w-full px-2 py-1.5 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+                >
+                  <option value="default">None (Plain Shape)</option>
+                  {VAULT_ICON_CATEGORIES.filter((c) => c !== 'Default').map((cat) => (
+                    <optgroup key={cat} label={cat}>
+                      {VAULT_ICON_CATALOG.filter((item) => item.category === cat).map((item) => (
+                        <option key={item.id} value={item.id}>
+                          {item.label}
+                        </option>
+                      ))}
+                    </optgroup>
+                  ))}
+                </select>
               </div>
 
               <div className="space-y-1.5">

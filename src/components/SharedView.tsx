@@ -5,9 +5,6 @@ import {
   Edit3,
   Eye,
   FilePlus2,
-  FileText,
-  Folder,
-  FolderOpen,
   Menu,
   Moon,
   Printer,
@@ -39,6 +36,7 @@ import {
   SegmentedMarkdownEditor,
   type SegmentedMarkdownEditorHandle,
 } from './SegmentedMarkdownEditor';
+import { VaultIcon } from './VaultIcons';
 
 interface SharedViewProps {
   token: string;
@@ -267,11 +265,12 @@ export const SharedView: React.FC<SharedViewProps> = ({ token, theme, onToggleTh
           ) : (
             <ChevronRight className="w-3.5 h-3.5 shrink-0 text-slate-400" />
           )}
-          {isExpanded ? (
-            <FolderOpen className={`w-4 h-4 shrink-0 ${spec.iconClass}`} />
-          ) : (
-            <Folder className={`w-4 h-4 shrink-0 ${spec.iconClass}`} />
-          )}
+          <VaultIcon
+            icon={branch.folder.icon}
+            kind="folder"
+            isOpen={isExpanded}
+            className={`w-4 h-4 shrink-0 ${spec.iconClass}`}
+          />
           <span className="truncate">{branch.folder.name}</span>
         </button>
 
@@ -280,6 +279,7 @@ export const SharedView: React.FC<SharedViewProps> = ({ token, theme, onToggleTh
             {branch.children.map((child) => renderSharedBranch(child, depth + 1))}
             {branch.notes.map((n) => {
               const active = n.id === activeNoteId;
+              const noteColorSpec = n.color ? FOLDER_COLORS[n.color] : null;
               return (
                 <button
                   key={n.id}
@@ -295,8 +295,21 @@ export const SharedView: React.FC<SharedViewProps> = ({ token, theme, onToggleTh
                       : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800/70'
                   }`}
                 >
-                  <FileText className="w-3.5 h-3.5 shrink-0 opacity-70" />
+                  <VaultIcon
+                    icon={n.icon}
+                    kind="note"
+                    className={`w-3.5 h-3.5 shrink-0 ${
+                      noteColorSpec ? noteColorSpec.iconClass : 'opacity-70'
+                    }`}
+                  />
                   <span className="truncate">{n.title || 'Untitled Note'}</span>
+                  {noteColorSpec && (
+                    <span
+                      className="w-2 h-2 rounded-full shrink-0"
+                      style={{ backgroundColor: noteColorSpec.swatch }}
+                      aria-hidden="true"
+                    />
+                  )}
                 </button>
               );
             })}
@@ -327,21 +340,37 @@ export const SharedView: React.FC<SharedViewProps> = ({ token, theme, onToggleTh
         </div>
         <div className="flex-1 overflow-y-auto p-2 space-y-1">
           {tree.roots.map((branch) => renderSharedBranch(branch, 0))}
-          {tree.rootNotes.map((n) => (
-            <button
-              key={n.id}
-              type="button"
-              onClick={() => setActiveNoteId(n.id)}
-              className={`w-full flex items-center gap-2 px-3 py-1.5 rounded-lg text-sm text-left ${
-                n.id === activeNoteId
-                  ? 'bg-indigo-50 dark:bg-indigo-950/70 text-indigo-700 dark:text-indigo-200 font-medium'
-                  : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800/70'
-              }`}
-            >
-              <FileText className="w-3.5 h-3.5 shrink-0 opacity-70" />
-              <span className="truncate">{n.title || 'Untitled Note'}</span>
-            </button>
-          ))}
+          {tree.rootNotes.map((n) => {
+            const noteColorSpec = n.color ? FOLDER_COLORS[n.color] : null;
+            return (
+              <button
+                key={n.id}
+                type="button"
+                onClick={() => setActiveNoteId(n.id)}
+                className={`w-full flex items-center gap-2 px-3 py-1.5 rounded-lg text-sm text-left ${
+                  n.id === activeNoteId
+                    ? 'bg-indigo-50 dark:bg-indigo-950/70 text-indigo-700 dark:text-indigo-200 font-medium'
+                    : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800/70'
+                }`}
+              >
+                <VaultIcon
+                  icon={n.icon}
+                  kind="note"
+                  className={`w-3.5 h-3.5 shrink-0 ${
+                    noteColorSpec ? noteColorSpec.iconClass : 'opacity-70'
+                  }`}
+                />
+                <span className="truncate">{n.title || 'Untitled Note'}</span>
+                {noteColorSpec && (
+                  <span
+                    className="w-2 h-2 rounded-full shrink-0"
+                    style={{ backgroundColor: noteColorSpec.swatch }}
+                    aria-hidden="true"
+                  />
+                )}
+              </button>
+            );
+          })}
         </div>
       </aside>
     ) : null;

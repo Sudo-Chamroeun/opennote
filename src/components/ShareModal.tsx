@@ -4,8 +4,6 @@ import {
   Copy,
   Edit3,
   Eye,
-  Folder,
-  FileText,
   Globe,
   Link2,
   Trash2,
@@ -18,7 +16,8 @@ import type {
   ShareLinkInfo,
   SharePermission,
 } from '../types';
-import { collectShareSnapshot } from '../utils/vault';
+import { FOLDER_COLORS, collectShareSnapshot } from '../utils/vault';
+import { VaultIcon } from './VaultIcons';
 
 interface ShareModalProps {
   isOpen: boolean;
@@ -60,6 +59,17 @@ export const ShareModal: React.FC<ShareModalProps> = ({
 
   const snapshot = collectShareSnapshot(target.type, target.id, folders, notes);
   const title = snapshot?.title || (target.type === 'folder' ? 'Folder' : 'Note');
+  const targetFolder =
+    target.type === 'folder' ? folders.find((f) => f.id === target.id) : undefined;
+  const targetNote =
+    target.type === 'note' ? notes.find((n) => n.id === target.id) : undefined;
+  const targetIcon = target.type === 'folder' ? targetFolder?.icon : targetNote?.icon;
+  const targetColorMeta =
+    target.type === 'folder'
+      ? FOLDER_COLORS[targetFolder?.color ?? 'indigo'] ?? FOLDER_COLORS.indigo
+      : targetNote?.color
+        ? FOLDER_COLORS[targetNote.color]
+        : null;
   const origin = typeof window !== 'undefined' ? window.location.origin : '';
   const shareUrl = existingShare ? `${origin}/?share=${existingShare.token}` : '';
 
@@ -134,11 +144,13 @@ export const ShareModal: React.FC<ShareModalProps> = ({
       >
         <div className="flex items-center justify-between px-5 py-4 border-b border-slate-200 dark:border-slate-800">
           <div className="flex items-center gap-2.5 min-w-0">
-            {target.type === 'folder' ? (
-              <Folder className="w-4 h-4 text-indigo-600 dark:text-indigo-400 shrink-0" />
-            ) : (
-              <FileText className="w-4 h-4 text-indigo-600 dark:text-indigo-400 shrink-0" />
-            )}
+            <VaultIcon
+              icon={targetIcon}
+              kind={target.type}
+              className={`w-4 h-4 shrink-0 ${
+                targetColorMeta ? targetColorMeta.iconClass : 'text-indigo-600 dark:text-indigo-400'
+              }`}
+            />
             <h2
               id="share-modal-title"
               className="text-sm font-semibold text-slate-900 dark:text-white truncate"

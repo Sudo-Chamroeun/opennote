@@ -4,14 +4,17 @@ import {
   applyTextSegmentEdit,
   createDefaultNode,
   createEdge,
+  createIconShapeNode,
   extractConceptBlocksFromMarkdown,
   findConceptDiagramAtCursor,
   findNearestNodeAnchor,
   getAnchorPoint,
+  getDiagramNodeIconPlacement,
   getShapePath,
   getShapeTextBounds,
   getSideAnchorPoint,
   mapGlobalOffsetToSegment,
+  parseConceptJson,
   removeConceptBlockFromMarkdown,
   resolveEdgeGeometry,
   snapDiagramPoint,
@@ -20,7 +23,10 @@ import {
   upsertConceptBlockInMarkdown,
   type EditorTextSegment,
 } from './diagram';
-import type { ConceptDiagram, DiagramNode } from '../types';
+import { VAULT_ICON_CATALOG } from './icons';
+import { renderVaultIconSvgMarkup } from './iconSvg';
+import { buildPrintableNoteHtml } from './printNotes';
+import type { ConceptDiagram, DiagramNode, NoteItem } from '../types';
 
 test('shape paths generate valid SVG commands for hexagon and puzzle', () => {
   const hex = getShapePath('hexagon', 150, 80);
@@ -296,4 +302,72 @@ test('snapDiagramPoint, corner/puzzle anchors, and squareEdgeWaypoints align arr
   assert.equal(squared[0].y, preGeom.p2.y);
 });
 
+test('createIconShapeNode presets, icon/text non-overlapping placement, JSON round-trip, and print SVG markup work for all vault icons', () => {
+  const gaiaNode = createIconShapeNode('gaia', 40, 50);
+  assert.equal(gaiaNode.kind, 'circle');
+  assert.equal(gaiaNode.icon, 'gaia');
+  assert.equal(gaiaNode.label, 'GAIA');
+  assert.equal(gaiaNode.color, 'emerald');
+
+  const minervaNode = createIconShapeNode('signal', 240, 50);
+  assert.equal(minervaNode.kind, 'hexagon');
+  assert.equal(minervaNode.icon, 'signal');
+  assert.equal(minervaNode.label, 'MINERVA');
+
+  const zeroDawnNode = createIconShapeNode('zero_dawn', 440, 50);
+  assert.equal(zeroDawnNode.kind, 'triangle');
+  assert.equal(zeroDawnNode.icon, 'zero_dawn');
+
+  for (const node of [gaiaNode, minervaNode, zeroDawnNode]) {
+    const iconBox = getDiagramNodeIconPlacement(node.kind, node.width, node.height, true);
+    const textBox = getShapeTextBounds(node.kind, node.width, node.height, true);
+    assert.ok(
+      iconBox.y + iconBox.size <= textBox.y + 1,
+      `Icon bottom (${iconBox.y + iconBox.size}) should sit cleanly above text (${textBox.y}) for ${node.icon}`,
+    );
+  }
+
+  for (const item of VAULT_ICON_CATALOG) {
+    if (item.id === 'default') continue;
+    const markup = renderVaultIconSvgMarkup(item.id);
+    assert.ok(markup.length > 10, `Expected non-empty SVG markup for ${item.id}`);
+  }
+
+  const diagram: ConceptDiagram = {
+    id: 'diag_icons_1',
+    title: 'Zero Dawn Core',
+    nodes: [gaiaNode, minervaNode, zeroDawnNode],
+    edges: [createEdge(gaiaNode.id, minervaNode.id, 'oversees')],
+  };
+  const md = upsertConceptBlockInMarkdown('# Test Note\n', diagram);
+  const parsed = extractConceptBlocksFromMarkdown(md);
+  assert.equal(parsed.length, 1);
+  assert.equal(parsed[0].nodes[0].icon, 'gaia');
+  assert.equal(parsed[0].nodes[1].icon, 'signal');
+  assert.equal(parsed[0].nodes[2].icon, 'zero_dawn');
+
+  const sanitized = parseConceptJson(
+    JSON.stringify({
+      id: 'diag_sanitize',
+      title: 'Sanitize Test',
+      nodes: [{ ...gaiaNode, icon: 'not-a-real-icon' }],
+      edges: [],
+    }),
+  );
+  assert.equal(sanitized?.nodes[0].icon, undefined);
+
+  const note: NoteItem = {
+    id: 'note_print_icons',
+    title: 'Print Icons Test',
+    content: md,
+    folderId: null,
+    tags: [],
+    createdAt: 1,
+    updatedAt: 1,
+    version: 1,
+  };
+  const html = buildPrintableNoteHtml('Zero Dawn Vault', [note]);
+  assert.ok(html.includes('Zero Dawn Core'));
+  assert.ok(html.includes('<polygon points="12,2.2 20.5,7.1'));
+});
 

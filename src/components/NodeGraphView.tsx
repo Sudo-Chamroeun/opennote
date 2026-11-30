@@ -538,13 +538,6 @@ export const NodeGraphView: React.FC<NodeGraphViewProps> = ({
                 <stop offset="65%" stopColor={isDark ? '#06b6d4' : '#6366f1'} stopOpacity="0.14" />
                 <stop offset="100%" stopColor={isDark ? '#060a14' : '#f8fafc'} stopOpacity="0" />
               </radialGradient>
-              <filter id="node-soft-glow" x="-35%" y="-35%" width="170%" height="170%">
-                <feGaussianBlur stdDeviation="4" result="blur" />
-                <feMerge>
-                  <feMergeNode in="blur" />
-                  <feMergeNode in="SourceGraphic" />
-                </feMerge>
-              </filter>
             </defs>
 
             <g
@@ -681,7 +674,8 @@ export const NodeGraphView: React.FC<NodeGraphViewProps> = ({
                   const isActiveEditorNote = node.kind === 'note' && node.id === activeNoteId;
                   const isHovered = node.id === hoveredNodeId;
                   const isDimmed = Boolean(connectedNodeIds && !connectedNodeIds.has(node.id));
-                  const groupOpacity = isDimmed ? 0.36 : 1;
+                  const groupOpacity = isDimmed ? 0.55 : 1;
+                  const labelHaloStroke = isDark ? '#060a14' : '#f8fafc';
 
                   if (node.kind === 'vault') {
                     return (
@@ -698,12 +692,20 @@ export const NodeGraphView: React.FC<NodeGraphViewProps> = ({
                         }}
                         className="cursor-pointer"
                       >
+                        {isDark && (
+                          <circle
+                            r={41}
+                            fill="none"
+                            stroke={spec.swatch}
+                            strokeOpacity={0.22}
+                            strokeWidth={6}
+                          />
+                        )}
                         <circle
                           r={38}
                           fill={isDark ? '#071422' : '#ffffff'}
                           stroke={spec.swatch}
                           strokeWidth={isSelected ? 3 : 2.2}
-                          filter={isDark ? 'url(#node-soft-glow)' : undefined}
                         />
                         <circle
                           r={44}
@@ -729,6 +731,10 @@ export const NodeGraphView: React.FC<NodeGraphViewProps> = ({
                           fontSize={12}
                           fontWeight={700}
                           fill={labelColor}
+                          stroke={labelHaloStroke}
+                          strokeWidth={4}
+                          strokeLinejoin="round"
+                          paintOrder="stroke"
                         >
                           {node.label}
                         </text>
@@ -767,12 +773,20 @@ export const NodeGraphView: React.FC<NodeGraphViewProps> = ({
                             strokeWidth={1.3}
                           />
                         )}
+                        {isDark && (
+                          <polygon
+                            points={getHexagonPoints(0, 0, hexRadius + 1.5)}
+                            fill="none"
+                            stroke={spec.swatch}
+                            strokeOpacity={isSelected || isHovered ? 0.32 : 0.16}
+                            strokeWidth={5}
+                          />
+                        )}
                         <polygon
                           points={getHexagonPoints(0, 0, hexRadius)}
                           fill={hexInnerFill}
                           stroke={spec.swatch}
                           strokeWidth={isSelected ? 2.6 : 1.9}
-                          filter={isDark ? 'url(#node-soft-glow)' : undefined}
                         />
                         {customIcon ? (
                           <g
@@ -804,6 +818,10 @@ export const NodeGraphView: React.FC<NodeGraphViewProps> = ({
                           fontSize={node.depth === 1 ? 11.5 : 10.5}
                           fontWeight={600}
                           fill={labelColor}
+                          stroke={labelHaloStroke}
+                          strokeWidth={3.8}
+                          strokeLinejoin="round"
+                          paintOrder="stroke"
                         >
                           {node.label.length > 22 ? `${node.label.slice(0, 21)}…` : node.label}
                         </text>
@@ -877,6 +895,10 @@ export const NodeGraphView: React.FC<NodeGraphViewProps> = ({
                         fontSize={10}
                         fontWeight={isSelected || isActiveEditorNote ? 600 : 500}
                         fill={isSelected || isHovered ? labelColor : mutedLabelColor}
+                        stroke={labelHaloStroke}
+                        strokeWidth={3.5}
+                        strokeLinejoin="round"
+                        paintOrder="stroke"
                       >
                         {node.label.length > 22 ? `${node.label.slice(0, 21)}…` : node.label}
                       </text>
