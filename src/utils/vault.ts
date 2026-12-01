@@ -64,8 +64,8 @@ export function buildFolderTree(
   folders: FolderItem[],
   notes: NoteItem[],
 ): { roots: FolderTreeNode[]; rootNotes: NoteItem[] } {
-  const activeFolders = folders.filter((f) => !f.deleted);
-  const activeNotes = notes.filter((n) => !n.deleted);
+  const activeFolders = folders.filter((f) => !f.deleted && !f.archived);
+  const activeNotes = notes.filter((n) => !n.deleted && !n.archived);
 
   const nodeMap = new Map<string, FolderTreeNode>();
   for (const folder of activeFolders) {
@@ -105,6 +105,124 @@ export function buildFolderTree(
   return { roots, rootNotes };
 }
 
+export function buildArchivedTree(
+  folders: FolderItem[],
+  notes: NoteItem[],
+): { roots: FolderTreeNode[]; rootNotes: NoteItem[] } {
+  const archivedFolders = folders.filter((f) => !f.deleted && Boolean(f.archived));
+  const archivedNotes = notes.filter((n) => !n.deleted && Boolean(n.archived));
+
+  const nodeMap = new Map<string, FolderTreeNode>();
+  for (const folder of archivedFolders) {
+    nodeMap.set(folder.id, { folder, children: [], notes: [] });
+  }
+
+  const roots: FolderTreeNode[] = [];
+  for (const folder of archivedFolders) {
+    const node = nodeMap.get(folder.id)!;
+    if (folder.parentId && nodeMap.has(folder.parentId) && folder.parentId !== folder.id) {
+      nodeMap.get(folder.parentId)!.children.push(node);
+    } else {
+      roots.push(node);
+    }
+  }
+
+  const rootNotes: NoteItem[] = [];
+  for (const note of archivedNotes) {
+    if (note.folderId && nodeMap.has(note.folderId)) {
+      nodeMap.get(note.folderId)!.notes.push(note);
+    } else {
+      rootNotes.push(note);
+    }
+  }
+
+  const sortTree = (list: FolderTreeNode[]) => {
+    list.sort((a, b) => a.folder.name.localeCompare(b.folder.name));
+    for (const item of list) {
+      item.notes.sort((a, b) => (b.archivedAt ?? b.updatedAt) - (a.archivedAt ?? a.updatedAt));
+      sortTree(item.children);
+    }
+  };
+
+  sortTree(roots);
+  rootNotes.sort((a, b) => (b.archivedAt ?? b.updatedAt) - (a.archivedAt ?? a.updatedAt));
+
+  return { roots, rootNotes };
+}
+
+export function getArchivedNotes(notes: NoteItem[]): NoteItem[] {
+  return notes
+    .filter((n) => !n.deleted && Boolean(n.archived))
+    .sort((a, b) => (b.archivedAt ?? b.updatedAt) - (a.archivedAt ?? a.updatedAt));
+}
+
+export function collectAllDescendantFolderIds(
+  folders: FolderItem[],
+  rootFolderId: string,
+): string[] {
+  const activeFolders = folders.filter((f) => !f.deleted);
+  const byParent = new Map<string, string[]>();
+  for (const f of activeFolders) {
+    if (!f.parentId) continue;
+    const arr = byParent.get(f.parentId) ?? [];
+    arr.push(f.id);
+    byParent.set(f.parentId, arr);
+  }
+  const visited = new Set<string>();
+  const stack = [rootFolderId];
+  while (stack.length > 0) {
+    const cur = stack.pop()!;
+    if (visited.has(cur)) continue;
+    visited.add(cur);
+    for (const childId of byParent.get(cur) ?? []) {
+      if (!visited.has(childId)) stack.push(childId);
+    }
+  }
+  return Array.from(visited);
+}
+
+export function getFolderPathOptions(
+  folders: FolderItem[],
+  excludeFolderId?: string,
+): Array<{ id: string; label: string; depth: number }> {
+  const activeFolders = folders.filter((f) => !f.deleted && !f.archived);
+  const excluded = excludeFolderId
+    ? new Set(collectAllDescendantFolderIds(activeFolders, excludeFolderId))
+    : new Set<string>();
+
+  const nodeMap = new Map<string, { folder: FolderItem; children: FolderItem[] }>();
+  for (const f of activeFolders) {
+    if (!excluded.has(f.id)) {
+      nodeMap.set(f.id, { folder: f, children: [] });
+    }
+  }
+
+  const roots: FolderItem[] = [];
+  for (const f of activeFolders) {
+    if (excluded.has(f.id)) continue;
+    if (f.parentId && nodeMap.has(f.parentId) && f.parentId !== f.id) {
+      nodeMap.get(f.parentId)!.children.push(f);
+    } else {
+      roots.push(f);
+    }
+  }
+
+  const out: Array<{ id: string; label: string; depth: number }> = [];
+  const walk = (items: FolderItem[], prefix: string[], depth: number) => {
+    const sorted = [...items].sort((a, b) => a.name.localeCompare(b.name));
+    for (const item of sorted) {
+      const pathParts = [...prefix, item.name];
+      out.push({ id: item.id, label: pathParts.join(' / '), depth });
+      const entry = nodeMap.get(item.id);
+      if (entry && entry.children.length > 0) {
+        walk(entry.children, pathParts, depth + 1);
+      }
+    }
+  };
+  walk(roots, [], 0);
+  return out;
+}
+
 export function isDescendantFolder(
   folders: FolderItem[],
   candidateDescendantId: string,
@@ -122,9 +240,18 @@ export function isDescendantFolder(
   return false;
 }
 
-export function getFolderBreadcrumbs(folders: FolderItem[], folderId: string | null): FolderItem[] {
+export function getFolderBreadcrumbs(
+  folders: FolderItem[],
+  folderId: string | null,
+  options?: { includeArchived?: boolean },
+): FolderItem[] {
   if (!folderId) return [];
-  const map = new Map(folders.filter((f) => !f.deleted).map((f) => [f.id, f]));
+  const includeArchived = Boolean(options?.includeArchived);
+  const map = new Map(
+    folders
+      .filter((f) => !f.deleted && (includeArchived || !f.archived))
+      .map((f) => [f.id, f]),
+  );
   const chain: FolderItem[] = [];
   const visited = new Set<string>();
   let curr = map.get(folderId);
@@ -147,7 +274,7 @@ export function getAllNoteTags(note: NoteItem): string[] {
 export function collectVaultTags(notes: NoteItem[]): Array<{ tag: string; count: number }> {
   const counts = new Map<string, number>();
   for (const note of notes) {
-    if (note.deleted) continue;
+    if (note.deleted || note.archived) continue;
     for (const tag of getAllNoteTags(note)) {
       counts.set(tag, (counts.get(tag) ?? 0) + 1);
     }
@@ -161,13 +288,16 @@ export function filterNotes(
   notes: NoteItem[],
   query: string,
   activeTag: string | null,
+  options?: { includeArchived?: boolean },
 ): NoteItem[] {
   const q = query.trim().toLowerCase();
   const tagFilter = activeTag?.toLowerCase() ?? null;
+  const includeArchived = Boolean(options?.includeArchived);
 
   return notes
     .filter((note) => {
       if (note.deleted) return false;
+      if (!includeArchived && note.archived) return false;
       const tags = getAllNoteTags(note);
       if (tagFilter && !tags.includes(tagFilter)) return false;
       if (!q) return true;
@@ -224,10 +354,10 @@ export function collectShareSnapshot(
     };
   }
 
-  const rootFolder = folders.find((f) => f.id === targetId && !f.deleted);
+  const rootFolder = folders.find((f) => f.id === targetId && !f.deleted && !f.archived);
   if (!rootFolder) return null;
 
-  const activeFolders = folders.filter((f) => !f.deleted);
+  const activeFolders = folders.filter((f) => !f.deleted && !f.archived);
   const includedFolderIds = new Set<string>([rootFolder.id]);
   let expanded = true;
   while (expanded) {
@@ -242,7 +372,7 @@ export function collectShareSnapshot(
 
   const sharedFolders = activeFolders.filter((f) => includedFolderIds.has(f.id));
   const sharedNotes = notes.filter(
-    (n) => !n.deleted && n.folderId !== null && includedFolderIds.has(n.folderId),
+    (n) => !n.deleted && !n.archived && n.folderId !== null && includedFolderIds.has(n.folderId),
   );
 
   return {
@@ -397,15 +527,17 @@ export function doesMcpTokenAccessNote(
 
 export function formatMcpTokenLinkSummary(
   token: TokenLinkScopeLike,
-  folders: Pick<FolderItem, 'id' | 'name' | 'deleted'>[],
-  notes: Pick<NoteItem, 'id' | 'title' | 'deleted'>[],
+  folders: Pick<FolderItem, 'id' | 'name' | 'deleted' | 'archived'>[],
+  notes: Pick<NoteItem, 'id' | 'title' | 'deleted' | 'archived'>[],
 ): string {
   if (!isMcpTokenScoped(token)) return 'All shared folders & notes';
   const activeFolders = new Map(
-    folders.filter((f) => !f.deleted).map((f) => [f.id, f.name]),
+    folders.filter((f) => !f.deleted && !f.archived).map((f) => [f.id, f.name]),
   );
   const activeNotes = new Map(
-    notes.filter((n) => !n.deleted).map((n) => [n.id, n.title || 'Untitled Note']),
+    notes
+      .filter((n) => !n.deleted && !n.archived)
+      .map((n) => [n.id, n.title || 'Untitled Note']),
   );
 
   const folderNames: string[] = [];

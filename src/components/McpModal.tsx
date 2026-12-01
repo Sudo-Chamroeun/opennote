@@ -344,8 +344,11 @@ export const McpModal: React.FC<McpModalProps> = ({
   const origin =
     typeof window !== 'undefined' ? window.location.origin : 'https://notes.yourdomain.com';
 
-  const activeNotes = useMemo(() => notes.filter((n) => !n.deleted), [notes]);
-  const activeFolders = useMemo(() => folders.filter((f) => !f.deleted), [folders]);
+  const activeNotes = useMemo(() => notes.filter((n) => !n.deleted && !n.archived), [notes]);
+  const activeFolders = useMemo(
+    () => folders.filter((f) => !f.deleted && !f.archived),
+    [folders],
+  );
   const folderTree = useMemo(
     () => buildFolderTree(activeFolders, activeNotes),
     [activeFolders, activeNotes],

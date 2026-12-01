@@ -2,7 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   FOLDER_COLORS,
+  buildArchivedTree,
   buildFolderTree,
+  collectAllDescendantFolderIds,
   collectFolderSubtreeIds,
   collectFolderTreeNoteIds,
   collectVaultTags,
@@ -10,11 +12,13 @@ import {
   doesMcpTokenAccessNote,
   filterNotes,
   formatMcpTokenLinkSummary,
+  getArchivedNotes,
   getEffectiveFolderMcpPermission,
   getEffectiveNoteAllowDiagrams,
   getEffectiveNoteMcpPermission,
   getFolderBreadcrumbs,
   getFolderMcpStats,
+  getFolderPathOptions,
   getSyncUserLabel,
   isDescendantFolder,
   isMcpTokenScoped,
@@ -283,6 +287,88 @@ test('MCP token link scope helpers compute access and human summaries accurately
   const emptyScoped = { allowedFolderIds: [], allowedNoteIds: [] };
   assert.equal(formatMcpTokenLinkSummary(emptyScoped, folders, notes), 'No folders or notes linked');
 });
+
+test('archived notes are excluded from active folder tree, tags, and default search but listed by getArchivedNotes', () => {
+  const withArchived: NoteItem[] = [
+    ...notes,
+    {
+      id: 'n_arch',
+      title: 'Old Sprint Notes',
+      content: 'Retrospective notes #retro',
+      folderId: 'f1',
+      tags: ['sprint'],
+      createdAt: now,
+      updatedAt: now + 30,
+      archived: true,
+      archivedAt: now + 50,
+      version: 2,
+    },
+  ];
+
+  const tree = buildFolderTree(folders, withArchived);
+  const backendIds = collectFolderTreeNoteIds(tree.roots[0]);
+  assert.equal(backendIds.includes('n_arch'), false);
+
+  const archived = getArchivedNotes(withArchived);
+  assert.equal(archived.length, 1);
+  assert.equal(archived[0].id, 'n_arch');
+
+  const tags = collectVaultTags(withArchived);
+  assert.equal(tags.some((t) => t.tag === 'retro' || t.tag === 'sprint'), false);
+
+  assert.equal(filterNotes(withArchived, 'Old Sprint', null).length, 0);
+  assert.equal(
+    filterNotes(withArchived, 'Old Sprint', null, { includeArchived: true }).length,
+    1,
+  );
+});
+
+test('buildArchivedTree preserves archived folder hierarchy, and getFolderPathOptions builds nested subfolder paths', () => {
+  const nestedFolders: FolderItem[] = [
+    ...folders,
+    { id: 'f_sub', name: 'A.1', parentId: 'f1', createdAt: now, updatedAt: now, version: 1, archived: true },
+    { id: 'f_root_arch', name: 'Folder A', parentId: null, createdAt: now, updatedAt: now, version: 1, archived: true },
+    { id: 'f_child_arch', name: 'A.2', parentId: 'f_root_arch', createdAt: now, updatedAt: now, version: 1, archived: true },
+  ];
+  const nestedNotes: NoteItem[] = [
+    ...notes,
+    {
+      id: 'n_in_arch_folder',
+      title: 'Subfolder Brainstorm',
+      content: 'Deep notes',
+      folderId: 'f_child_arch',
+      tags: [],
+      createdAt: now,
+      updatedAt: now + 40,
+      archived: true,
+      archivedAt: now + 40,
+      version: 1,
+    },
+  ];
+
+  // Active path options only show active folders and allow excluding a folder + its descendants
+  const options = getFolderPathOptions(nestedFolders);
+  assert.deepEqual(
+    options.map((o) => o.label),
+    ['Backend', 'Backend / Auth'],
+  );
+  const excludedRoot = getFolderPathOptions(nestedFolders, 'f1');
+  assert.deepEqual(excludedRoot, []);
+
+  assert.deepEqual(collectAllDescendantFolderIds(nestedFolders, 'f_root_arch').sort(), [
+    'f_child_arch',
+    'f_root_arch',
+  ]);
+
+  const archivedTree = buildArchivedTree(nestedFolders, nestedNotes);
+  assert.equal(archivedTree.roots.length, 2);
+  const folderANode = archivedTree.roots.find((r) => r.folder.id === 'f_root_arch');
+  assert.ok(folderANode);
+  assert.equal(folderANode.children[0].folder.name, 'A.2');
+  assert.equal(folderANode.children[0].notes[0].id, 'n_in_arch_folder');
+});
+
+
 
 
 

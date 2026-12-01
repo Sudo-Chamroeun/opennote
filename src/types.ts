@@ -119,6 +119,8 @@ export interface NoteItem {
   updatedAt: number;
   version: number;
   deleted?: boolean;
+  archived?: boolean;
+  archivedAt?: number;
   exposeToMcp?: boolean;
   mcpPermission?: McpAccessLevel;
   allowMcpDiagrams?: boolean;
@@ -144,6 +146,8 @@ export interface FolderItem {
   updatedAt: number;
   version: number;
   deleted?: boolean;
+  archived?: boolean;
+  archivedAt?: number;
   mcpPermission?: McpAccessLevel;
   allowMcpDiagrams?: boolean;
 }

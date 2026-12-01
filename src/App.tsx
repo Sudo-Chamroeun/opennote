@@ -3,6 +3,8 @@ import {
   AlignCenter,
   AlignLeft,
   AlignRight,
+  Archive,
+  ArchiveRestore,
   Bold,
   CheckSquare,
   ClipboardPaste,
@@ -116,6 +118,7 @@ import {
   FOLDER_COLORS,
   buildFolderTree,
   collectFolderSubtreeIds,
+  collectAllDescendantFolderIds,
   collectShareSnapshot,
   getAllNoteTags,
   getEffectiveFolderMcpPermission,
@@ -123,6 +126,7 @@ import {
   getEffectiveNoteMcpPermission,
   getFolderBreadcrumbs,
   getFolderMcpStats,
+  getFolderPathOptions,
   getSyncUserLabel,
   isDescendantFolder,
   mergeVersionedItems,
@@ -512,7 +516,10 @@ export default function App() {
         const restored = savedActiveId
           ? stored.notes.find((n) => n.id === savedActiveId && !n.deleted)
           : undefined;
-        const firstActive = restored ?? stored.notes.find((n) => !n.deleted);
+        const firstActive =
+          restored ??
+          stored.notes.find((n) => !n.deleted && !n.archived) ??
+          stored.notes.find((n) => !n.deleted);
         setActiveNoteId(firstActive?.id ?? null);
       }
       setVaultReady(true);
@@ -851,7 +858,12 @@ export default function App() {
   );
 
   const breadcrumbs = useMemo(
-    () => (activeNote ? getFolderBreadcrumbs(folders, activeNote.folderId) : []),
+    () =>
+      activeNote
+        ? getFolderBreadcrumbs(folders, activeNote.folderId, {
+            includeArchived: Boolean(activeNote.archived),
+          })
+        : [],
     [folders, activeNote],
   );
 
@@ -1031,10 +1043,198 @@ export default function App() {
     setNotes(nextNotes);
     setPending(nextPending);
     if (activeNoteId === noteId) {
-      const fallback = nextNotes.find((n) => !n.deleted);
+      const fallback = nextNotes.find((n) => !n.deleted && !n.archived);
       setActiveNoteId(fallback?.id ?? null);
     }
     persistLocal(nextNotes, foldersRef.current, nextPending);
+  };
+
+  const handleArchiveNote = (noteId: string) => {
+    const target = notesRef.current.find((n) => n.id === noteId && !n.deleted);
+    if (!target || target.archived) return;
+    const now = Date.now();
+    const nextNotes = notesRef.current.map((n) =>
+      n.id === noteId
+        ? { ...n, archived: true, archivedAt: now, updatedAt: now, version: n.version + 1 }
+        : n,
+    );
+    const nextPending: PendingSyncState = {
+      ...pendingRef.current,
+      dirtyNoteIds: Array.from(new Set([...pendingRef.current.dirtyNoteIds, noteId])),
+    };
+    notesRef.current = nextNotes;
+    pendingRef.current = nextPending;
+    setNotes(nextNotes);
+    setPending(nextPending);
+    if (activeNoteId === noteId) {
+      const fallback = nextNotes.find((n) => !n.deleted && !n.archived);
+      setActiveNoteId(fallback?.id ?? null);
+      setEditingDiagram(null);
+      setNoteColorPickerOpen(false);
+    }
+    persistLocal(nextNotes, foldersRef.current, nextPending);
+    showNotice(`Archived "${target.title || 'Untitled Note'}"`);
+    if (vaultCtx?.session && getEffectiveNoteMcpPermission(target) !== 'none') {
+      void syncMcpState(nextNotes, foldersRef.current);
+    }
+  };
+
+  const handleUnarchiveNote = (noteId: string) => {
+    const target = notesRef.current.find((n) => n.id === noteId && !n.deleted);
+    if (!target || !target.archived) return;
+    const now = Date.now();
+    const originFolderActive = Boolean(
+      target.folderId &&
+        foldersRef.current.some((f) => f.id === target.folderId && !f.deleted && !f.archived),
+    );
+    const nextNotes = notesRef.current.map((n) =>
+      n.id === noteId
+        ? {
+            ...n,
+            archived: false,
+            archivedAt: undefined,
+            folderId: originFolderActive ? n.folderId : null,
+            updatedAt: now,
+            version: n.version + 1,
+          }
+        : n,
+    );
+    const nextPending: PendingSyncState = {
+      ...pendingRef.current,
+      dirtyNoteIds: Array.from(new Set([...pendingRef.current.dirtyNoteIds, noteId])),
+    };
+    notesRef.current = nextNotes;
+    pendingRef.current = nextPending;
+    setNotes(nextNotes);
+    setPending(nextPending);
+    persistLocal(nextNotes, foldersRef.current, nextPending);
+    showNotice(`Restored "${target.title || 'Untitled Note'}" from Archive`);
+    if (vaultCtx?.session && getEffectiveNoteMcpPermission(target) !== 'none') {
+      void syncMcpState(nextNotes, foldersRef.current);
+    }
+  };
+
+  const handleArchiveFolder = (folderId: string) => {
+    const target = foldersRef.current.find((f) => f.id === folderId && !f.deleted);
+    if (!target || target.archived) return;
+    const now = Date.now();
+    const subtreeFolderIds = new Set(collectAllDescendantFolderIds(foldersRef.current, folderId));
+    const touchedFolderIds: string[] = [];
+    let anyMcpTouched = false;
+
+    const nextFolders = foldersRef.current.map((f) => {
+      if (!subtreeFolderIds.has(f.id) || f.archived) return f;
+      touchedFolderIds.push(f.id);
+      if (f.mcpPermission && f.mcpPermission !== 'none') anyMcpTouched = true;
+      return {
+        ...f,
+        archived: true,
+        archivedAt: now,
+        updatedAt: now,
+        version: f.version + 1,
+      };
+    });
+
+    const touchedNoteIds: string[] = [];
+    const nextNotes = notesRef.current.map((n) => {
+      if (n.deleted || !n.folderId || !subtreeFolderIds.has(n.folderId) || n.archived) return n;
+      touchedNoteIds.push(n.id);
+      if (getEffectiveNoteMcpPermission(n) !== 'none') anyMcpTouched = true;
+      return {
+        ...n,
+        archived: true,
+        archivedAt: now,
+        updatedAt: now,
+        version: n.version + 1,
+      };
+    });
+
+    const nextPending: PendingSyncState = {
+      ...pendingRef.current,
+      dirtyFolderIds: Array.from(new Set([...pendingRef.current.dirtyFolderIds, ...touchedFolderIds])),
+      dirtyNoteIds: Array.from(new Set([...pendingRef.current.dirtyNoteIds, ...touchedNoteIds])),
+    };
+
+    foldersRef.current = nextFolders;
+    notesRef.current = nextNotes;
+    pendingRef.current = nextPending;
+    setFolders(nextFolders);
+    setNotes(nextNotes);
+    setPending(nextPending);
+
+    if (activeNoteId && touchedNoteIds.includes(activeNoteId)) {
+      const fallback = nextNotes.find((n) => !n.deleted && !n.archived);
+      setActiveNoteId(fallback?.id ?? null);
+      setEditingDiagram(null);
+      setNoteColorPickerOpen(false);
+    }
+
+    persistLocal(nextNotes, nextFolders, nextPending);
+    showNotice(`Archived folder "${target.name}"`);
+    if (vaultCtx?.session && anyMcpTouched) {
+      void syncMcpState(nextNotes, nextFolders);
+    }
+  };
+
+  const handleUnarchiveFolder = (folderId: string) => {
+    const target = foldersRef.current.find((f) => f.id === folderId && !f.deleted);
+    if (!target || !target.archived) return;
+    const now = Date.now();
+    const subtreeFolderIds = new Set(collectAllDescendantFolderIds(foldersRef.current, folderId));
+    const parentIsActive = Boolean(
+      target.parentId &&
+        foldersRef.current.some(
+          (f) => f.id === target.parentId && !f.deleted && !f.archived,
+        ),
+    );
+    const touchedFolderIds: string[] = [];
+    let anyMcpTouched = false;
+
+    const nextFolders = foldersRef.current.map((f) => {
+      if (!subtreeFolderIds.has(f.id) || !f.archived) return f;
+      touchedFolderIds.push(f.id);
+      if (f.mcpPermission && f.mcpPermission !== 'none') anyMcpTouched = true;
+      return {
+        ...f,
+        parentId: f.id === folderId && !parentIsActive ? null : f.parentId,
+        archived: false,
+        archivedAt: undefined,
+        updatedAt: now,
+        version: f.version + 1,
+      };
+    });
+
+    const touchedNoteIds: string[] = [];
+    const nextNotes = notesRef.current.map((n) => {
+      if (n.deleted || !n.folderId || !subtreeFolderIds.has(n.folderId) || !n.archived) return n;
+      touchedNoteIds.push(n.id);
+      if (getEffectiveNoteMcpPermission(n) !== 'none') anyMcpTouched = true;
+      return {
+        ...n,
+        archived: false,
+        archivedAt: undefined,
+        updatedAt: now,
+        version: n.version + 1,
+      };
+    });
+
+    const nextPending: PendingSyncState = {
+      ...pendingRef.current,
+      dirtyFolderIds: Array.from(new Set([...pendingRef.current.dirtyFolderIds, ...touchedFolderIds])),
+      dirtyNoteIds: Array.from(new Set([...pendingRef.current.dirtyNoteIds, ...touchedNoteIds])),
+    };
+
+    foldersRef.current = nextFolders;
+    notesRef.current = nextNotes;
+    pendingRef.current = nextPending;
+    setFolders(nextFolders);
+    setNotes(nextNotes);
+    setPending(nextPending);
+    persistLocal(nextNotes, nextFolders, nextPending);
+    showNotice(`Restored folder "${target.name}" from Archive`);
+    if (vaultCtx?.session && anyMcpTouched) {
+      void syncMcpState(nextNotes, nextFolders);
+    }
   };
 
   const handleCreateFolder = (
@@ -1180,10 +1380,12 @@ export default function App() {
     mutateNote(noteId, (prev) => ({
       ...prev,
       folderId: targetFolderId,
+      archived: false,
+      archivedAt: undefined,
       updatedAt: Date.now(),
       version: prev.version + 1,
     }));
-    if (vaultCtx?.session && notesRef.current.some((n) => !n.deleted && n.exposeToMcp)) {
+    if (vaultCtx?.session && notesRef.current.some((n) => !n.deleted && !n.archived && n.exposeToMcp)) {
       void handleSyncMcpBridge();
     }
   };
@@ -1193,14 +1395,47 @@ export default function App() {
       return;
     }
     const now = Date.now();
-    const nextFolders = foldersRef.current.map((f) =>
-      f.id === folderId ? { ...f, parentId: targetParentId, updatedAt: now, version: f.version + 1 } : f,
-    );
+    const movedFolder = foldersRef.current.find((f) => f.id === folderId && !f.deleted);
+    const subtreeIds = movedFolder?.archived
+      ? new Set(collectAllDescendantFolderIds(foldersRef.current, folderId))
+      : new Set<string>();
+    const touchedFolderIds: string[] = [folderId];
+    const nextFolders = foldersRef.current.map((f) => {
+      if (f.id === folderId) {
+        return {
+          ...f,
+          parentId: targetParentId,
+          archived: false,
+          archivedAt: undefined,
+          updatedAt: now,
+          version: f.version + 1,
+        };
+      }
+      if (subtreeIds.has(f.id) && f.archived) {
+        touchedFolderIds.push(f.id);
+        return { ...f, archived: false, archivedAt: undefined, updatedAt: now, version: f.version + 1 };
+      }
+      return f;
+    });
+    const touchedNoteIds: string[] = [];
+    const nextNotes =
+      subtreeIds.size > 0
+        ? notesRef.current.map((n) => {
+            if (!n.deleted && n.archived && n.folderId && subtreeIds.has(n.folderId)) {
+              touchedNoteIds.push(n.id);
+              return { ...n, archived: false, archivedAt: undefined, updatedAt: now, version: n.version + 1 };
+            }
+            return n;
+          })
+        : notesRef.current;
+
     const nextPending: PendingSyncState = {
       ...pendingRef.current,
-      dirtyFolderIds: Array.from(new Set([...pendingRef.current.dirtyFolderIds, folderId])),
+      dirtyFolderIds: Array.from(new Set([...pendingRef.current.dirtyFolderIds, ...touchedFolderIds])),
+      dirtyNoteIds: Array.from(new Set([...pendingRef.current.dirtyNoteIds, ...touchedNoteIds])),
     };
     foldersRef.current = nextFolders;
+    notesRef.current = nextNotes;
     pendingRef.current = nextPending;
     setFolders(nextFolders);
     setPending(nextPending);
@@ -1693,8 +1928,8 @@ export default function App() {
     nextFolders: FolderItem[] = foldersRef.current,
   ): Promise<number> => {
     if (!vaultCtx?.session) return 0;
-    const activeFolders = nextFolders.filter((f) => !f.deleted);
-    const activeNotes = nextNotes.filter((n) => !n.deleted);
+    const activeFolders = nextFolders.filter((f) => !f.deleted && !f.archived);
+    const activeNotes = nextNotes.filter((n) => !n.deleted && !n.archived);
     const buildPath = (folderId: string | null) => {
       const chain = getFolderBreadcrumbs(activeFolders, folderId);
       return chain.map((c) => c.name).join('/') || '/';
@@ -2068,6 +2303,8 @@ export default function App() {
         onRenameFolder={handleRenameFolder}
         onChangeFolderColor={handleChangeFolderColor}
         onChangeFolderIcon={handleChangeFolderIcon}
+        onArchiveFolder={handleArchiveFolder}
+        onUnarchiveFolder={handleUnarchiveFolder}
         onDeleteFolder={handleDeleteFolder}
         onPrintFolder={handlePrintFolder}
         onShareFolder={(folderId) => setShareTarget({ type: 'folder', id: folderId })}
@@ -2091,6 +2328,8 @@ export default function App() {
         }}
         onChangeNoteColor={handleChangeNoteColor}
         onChangeNoteIcon={handleChangeNoteIcon}
+        onArchiveNote={handleArchiveNote}
+        onUnarchiveNote={handleUnarchiveNote}
         onDeleteNote={handleDeleteNote}
         onMoveNote={handleMoveNote}
         onMoveFolder={handleMoveFolder}
@@ -2114,6 +2353,14 @@ export default function App() {
               <span className="font-semibold text-slate-800 dark:text-slate-200 shrink-0">
                 opennote
               </span>
+              {activeNote?.archived && (
+                <>
+                  <span aria-hidden="true">/</span>
+                  <span className="font-medium text-amber-600 dark:text-amber-400 shrink-0">
+                    Archive
+                  </span>
+                </>
+              )}
               {breadcrumbs.map((folder) => {
                 const colorSpec = FOLDER_COLORS[folder.color ?? 'indigo'] ?? FOLDER_COLORS.indigo;
                 return (
@@ -2283,8 +2530,8 @@ export default function App() {
 
         {workspaceView === 'graph' ? (
           <NodeGraphView
-            folders={folders}
-            notes={notes}
+            folders={folders.filter((f) => !f.deleted && !f.archived)}
+            notes={notes.filter((n) => !n.deleted && !n.archived)}
             activeNoteId={activeNoteId}
             theme={settings.theme}
             vaultLabel={
@@ -2643,16 +2890,14 @@ export default function App() {
                     onChange={(e) =>
                       handleMoveNote(activeNote.id, e.target.value || null)
                     }
-                    className="px-2 py-1 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 text-xs"
+                    className="px-2 py-1 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 text-xs max-w-[220px]"
                   >
                     <option value="">Folder: Root</option>
-                    {folders
-                      .filter((f) => !f.deleted)
-                      .map((f) => (
-                        <option key={f.id} value={f.id}>
-                          Folder: {f.name}
-                        </option>
-                      ))}
+                    {getFolderPathOptions(folders).map((opt) => (
+                      <option key={opt.id} value={opt.id}>
+                        Folder: {opt.label}
+                      </option>
+                    ))}
                   </select>
 
                   {activeNote.folderId && (
@@ -2695,9 +2940,72 @@ export default function App() {
                     <option value="readwrite_diagrams">MCP: R/W + Diagrams</option>
                   </select>
 
+                  {activeNote.archived ? (
+                    <button
+                      type="button"
+                      onClick={() => handleUnarchiveNote(activeNote.id)}
+                      aria-label="Restore active note from archive"
+                      className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-emerald-200 dark:border-emerald-800 bg-emerald-50/70 dark:bg-emerald-950/40 text-xs font-medium text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 whitespace-nowrap"
+                    >
+                      <ArchiveRestore className="w-3.5 h-3.5" />
+                      <span>Restore</span>
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => handleArchiveNote(activeNote.id)}
+                      aria-label="Archive active note"
+                      className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs text-slate-600 dark:text-slate-300 hover:text-amber-700 dark:hover:text-amber-300 hover:border-amber-300 dark:hover:border-amber-700 whitespace-nowrap"
+                    >
+                      <Archive className="w-3.5 h-3.5" />
+                      <span>Archive</span>
+                    </button>
+                  )}
+
                   <span className="tabular-nums whitespace-nowrap">{wordCount} words</span>
                 </div>
               </div>
+
+              {activeNote.archived && (
+                <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-lg border border-amber-200 dark:border-amber-900/60 bg-amber-50/70 dark:bg-amber-950/30 text-xs text-amber-800 dark:text-amber-200">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <Archive className="w-3.5 h-3.5 shrink-0" />
+                    <span>
+                      This note is in your <strong>Archive</strong> folder
+                      {activeNote.folderId &&
+                        folders.some((f) => f.id === activeNote.folderId && !f.deleted) && (
+                          <>
+                            {' '}
+                            (originally in{' '}
+                            <strong>
+                              {folders.find((f) => f.id === activeNote.folderId && !f.deleted)?.name}
+                            </strong>
+                            )
+                          </>
+                        )}
+                      .
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => handleUnarchiveNote(activeNote.id)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-emerald-600 text-white font-medium hover:bg-emerald-700 whitespace-nowrap"
+                    >
+                      <ArchiveRestore className="w-3 h-3" />
+                      <span>Restore Note</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteNote(activeNote.id)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-rose-200 dark:border-rose-900 text-rose-700 dark:text-rose-300 hover:bg-rose-50 dark:hover:bg-rose-950/50 whitespace-nowrap"
+                    >
+                      <Trash2 className="w-3 h-3" />
+                      <span>Delete</span>
+                    </button>
+                  </div>
+                </div>
+              )}
 
               {/* Tag Editor */}
               <div className="flex flex-wrap items-center gap-2 text-xs">
