@@ -348,11 +348,11 @@ export const NodeGraphView: React.FC<NodeGraphViewProps> = ({
   };
 
   const isDark = theme === 'dark';
-  const webStroke = isDark ? 'rgba(148, 163, 184, 0.14)' : 'rgba(100, 116, 139, 0.16)';
-  const spokeStroke = isDark ? 'rgba(56, 189, 248, 0.16)' : 'rgba(71, 85, 105, 0.14)';
-  const labelColor = isDark ? '#e2e8f0' : '#1e293b';
-  const mutedLabelColor = isDark ? '#94a3b8' : '#64748b';
-  const hexInnerFill = isDark ? 'rgba(11, 18, 33, 0.92)' : 'rgba(255, 255, 255, 0.95)';
+  const webStroke = isDark ? 'rgba(91, 192, 190, 0.14)' : 'rgba(58, 80, 107, 0.16)';
+  const spokeStroke = isDark ? 'rgba(91, 192, 190, 0.20)' : 'rgba(58, 80, 107, 0.16)';
+  const labelColor = isDark ? '#F3F4F4' : '#2C2C2C';
+  const mutedLabelColor = isDark ? '#8D9FB3' : '#5B718A';
+  const hexInnerFill = isDark ? 'rgba(28, 37, 65, 0.94)' : 'rgba(255, 255, 255, 0.96)';
 
   const folderCount = layoutNodes.filter((n) => n.kind === 'folder').length;
   const noteCount = layoutNodes.filter((n) => n.kind === 'note').length;
@@ -361,7 +361,7 @@ export const NodeGraphView: React.FC<NodeGraphViewProps> = ({
     <div
       data-testid="node-graph-view"
       className={`flex-1 flex flex-col min-h-0 overflow-hidden ${
-        isDark ? 'bg-[#060a14] text-slate-100' : 'bg-slate-50 text-slate-900'
+        isDark ? 'bg-[#0B132B] text-[#F3F4F4]' : 'bg-[#F3F4F4] text-[#2C2C2C]'
       }`}
     >
       {/* Graph Controls Toolbar */}
@@ -534,9 +534,9 @@ export const NodeGraphView: React.FC<NodeGraphViewProps> = ({
           >
             <defs>
               <radialGradient id="gaia-core-glow" cx="50%" cy="50%" r="50%">
-                <stop offset="0%" stopColor={isDark ? '#34d399' : '#10b981'} stopOpacity="0.45" />
-                <stop offset="65%" stopColor={isDark ? '#06b6d4' : '#6366f1'} stopOpacity="0.14" />
-                <stop offset="100%" stopColor={isDark ? '#060a14' : '#f8fafc'} stopOpacity="0" />
+                <stop offset="0%" stopColor={isDark ? '#5BC0BE' : '#5BC0BE'} stopOpacity="0.42" />
+                <stop offset="65%" stopColor={isDark ? '#3A506B' : '#3A506B'} stopOpacity="0.16" />
+                <stop offset="100%" stopColor={isDark ? '#0B132B' : '#F3F4F4'} stopOpacity="0" />
               </radialGradient>
             </defs>
 
@@ -605,7 +605,7 @@ export const NodeGraphView: React.FC<NodeGraphViewProps> = ({
                   const isHighlighted =
                     !connectedNodeIds ||
                     (connectedNodeIds.has(edge.source) && connectedNodeIds.has(edge.target));
-                  const tgtColor = FOLDER_COLORS[tgt.color]?.swatch ?? '#6366f1';
+                  const tgtColor = FOLDER_COLORS[tgt.color]?.swatch ?? '#5BC0BE';
 
                   let stroke = tgtColor;
                   let strokeWidth = 1.4;
@@ -613,7 +613,7 @@ export const NodeGraphView: React.FC<NodeGraphViewProps> = ({
                   let baseOpacity = isDark ? 0.42 : 0.48;
 
                   if (edge.kind === 'wikilink') {
-                    stroke = isDark ? '#818cf8' : '#4f46e5';
+                    stroke = isDark ? '#5BC0BE' : '#2A8583';
                     strokeWidth = 1.65;
                     dashArray = '5 4';
                     baseOpacity = 0.72;
@@ -675,7 +675,7 @@ export const NodeGraphView: React.FC<NodeGraphViewProps> = ({
                   const isHovered = node.id === hoveredNodeId;
                   const isDimmed = Boolean(connectedNodeIds && !connectedNodeIds.has(node.id));
                   const groupOpacity = isDimmed ? 0.55 : 1;
-                  const labelHaloStroke = isDark ? '#060a14' : '#f8fafc';
+                  const labelHaloStroke = isDark ? '#0B132B' : '#F3F4F4';
 
                   if (node.kind === 'vault') {
                     return (
@@ -703,7 +703,7 @@ export const NodeGraphView: React.FC<NodeGraphViewProps> = ({
                         )}
                         <circle
                           r={38}
-                          fill={isDark ? '#071422' : '#ffffff'}
+                          fill={isDark ? '#1C2541' : '#ffffff'}
                           stroke={spec.swatch}
                           strokeWidth={isSelected ? 3 : 2.2}
                         />
@@ -718,7 +718,7 @@ export const NodeGraphView: React.FC<NodeGraphViewProps> = ({
                         <g
                           transform="translate(-16, -16) scale(1.33)"
                           fill="none"
-                          stroke={isDark ? '#6ee7b7' : spec.swatch}
+                          stroke={isDark ? '#5BC0BE' : spec.swatch}
                           strokeWidth={1.65}
                           strokeLinecap="round"
                           strokeLinejoin="round"
@@ -857,9 +857,9 @@ export const NodeGraphView: React.FC<NodeGraphViewProps> = ({
                         <circle
                           r={nodeRadius + 5}
                           fill="none"
-                          stroke={isActiveEditorNote ? '#6366f1' : spec.swatch}
+                          stroke={isActiveEditorNote ? '#5BC0BE' : spec.swatch}
                           strokeWidth={1.6}
-                          strokeOpacity={0.8}
+                          strokeOpacity={0.85}
                         />
                       )}
                       {hasCustomNoteIcon ? (
@@ -884,7 +884,7 @@ export const NodeGraphView: React.FC<NodeGraphViewProps> = ({
                       ) : (
                         <circle
                           r={nodeRadius}
-                          fill={isSelected ? spec.swatch : isDark ? '#0f172a' : '#ffffff'}
+                          fill={isSelected ? spec.swatch : isDark ? '#1C2541' : '#ffffff'}
                           stroke={spec.swatch}
                           strokeWidth={2}
                         />

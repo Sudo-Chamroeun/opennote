@@ -4,8 +4,8 @@
   "description": "End-to-end encrypted Markdown and concept-diagramming workspace.",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#0f172a",
-  "theme_color": "#4f46e5",
+  "background_color": "#0B132B",
+  "theme_color": "#5BC0BE",
   "icons": [
     {
       "src": "/icon-192.png",

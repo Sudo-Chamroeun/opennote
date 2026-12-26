@@ -177,6 +177,59 @@ export interface EncryptedEnvelope {
   updatedAt: number;
   version: number;
   deleted?: boolean;
+  baseVersion?: number;
+  syncSeq?: number;
+}
+
+export interface SyncConflict {
+  type: 'note' | 'folder';
+  id: string;
+  serverEnvelope: EncryptedEnvelope;
+  clientVersion: number;
+  baseVersion?: number;
+}
+
+export interface McpInboxEnvelope {
+  inboxId: string;
+  id: string;
+  action: 'create' | 'upsert';
+  noteId?: string;
+  folderId?: string | null;
+  folderPath?: string;
+  title: string;
+  content: string;
+  tags: string[];
+  allowDiagrams?: boolean;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface SyncV2Request {
+  clientId: string;
+  cursor: number;
+  notes: EncryptedEnvelope[];
+  folders: EncryptedEnvelope[];
+  ackInboxIds?: string[];
+}
+
+export interface SyncV2Response {
+  cursor: number;
+  notes: EncryptedEnvelope[];
+  folders: EncryptedEnvelope[];
+  conflicts: SyncConflict[];
+  acceptedNoteIds: string[];
+  acceptedFolderIds: string[];
+  appliedNoteVersions: Record<string, number>;
+  appliedFolderVersions: Record<string, number>;
+  mcpInbox: McpInboxEnvelope[];
+  syncedAt: number;
+}
+
+export interface SyncEventMessage {
+  type: 'connected' | 'vault_changed' | 'mcp_inbox' | 'share_changed';
+  seq: number;
+  sourceClientId?: string;
+  ts: number;
 }
 
 export interface AuthSession {

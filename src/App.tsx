@@ -5,6 +5,7 @@ import {
   AlignRight,
   Archive,
   ArchiveRestore,
+  ArrowUpCircle,
   Bold,
   CheckSquare,
   ClipboardPaste,
@@ -50,6 +51,7 @@ import {
 import { MarkdownPreview } from './components/MarkdownPreview';
 import { McpModal } from './components/McpModal';
 import { NodeGraphView } from './components/NodeGraphView';
+import { OpenNoteLogo } from './components/OpenNoteLogo';
 import {
   SegmentedMarkdownEditor,
   type SegmentedMarkdownEditorHandle,
@@ -57,6 +59,7 @@ import {
 import { SharedView } from './components/SharedView';
 import { ShareModal } from './components/ShareModal';
 import { Sidebar } from './components/Sidebar';
+import { UpdateModal } from './components/UpdateModal';
 import { VaultIcon } from './components/VaultIcons';
 import type {
   AuthSession,
@@ -70,8 +73,15 @@ import type {
   McpAccessLevel,
   NoteItem,
   ShareLinkInfo,
+  SyncV2Response,
   VaultIconId,
 } from './types';
+import {
+  buildApiUrl,
+  getSavedServerUrl,
+  makeVaultScopeKey,
+  normalizeServerUrl,
+} from './utils/apiClient';
 import {
   deriveVaultKey,
   decryptPayload,
@@ -102,14 +112,34 @@ import {
   type TextAlignment,
 } from './utils/markdown';
 import {
+  createDefaultPendingSyncState,
   loadEditorSettings,
   loadOfflineVault,
   saveEditorSettings,
   saveOfflineVault,
+  upsertLocalNote,
   type PendingSyncState,
 } from './utils/offlineStore';
+import {
+  getClientDeviceId,
+  isTauriDesktop,
+  platformKvDelete,
+  platformKvGet,
+  platformKvSet,
+} from './utils/platform';
 import { collectFolderNotesRecursive, printNotes } from './utils/printNotes';
 import { createSeedWorkspace } from './utils/seedVault';
+import {
+  reconcileSyncV2,
+  subscribeSyncEvents,
+  type DecryptedSyncConflict,
+  type RealtimeConnectionState,
+} from './utils/syncEngine';
+import {
+  APP_VERSION,
+  checkForAppUpdate,
+  type UpdateCheckResult,
+} from './utils/updater';
 import {
   materializeImportedItems,
   type ParsedImportBundle,
@@ -134,6 +164,7 @@ import {
 
 interface VaultContextState {
   mode: 'server' | 'offline';
+  serverUrl: string;
   session: AuthSession | null;
   vaultKey: CryptoKey | null;
   scopeKey: string;
@@ -141,6 +172,7 @@ interface VaultContextState {
 
 interface StoredActiveSession {
   mode: 'server' | 'offline';
+  serverUrl?: string;
   scopeKey: string;
   session?: AuthSession;
   keyJwk?: JsonWebKey;
@@ -175,30 +207,47 @@ function loadStoredActiveSession(): StoredActiveSession | null {
   }
 }
 
-function clearStoredActiveSession(): void {
+async function loadStoredActiveSessionAsync(): Promise<StoredActiveSession | null> {
+  const syncVal = loadStoredActiveSession();
+  if (syncVal) return syncVal;
   try {
-    window.localStorage.removeItem(ACTIVE_SESSION_STORAGE_KEY);
+    const raw = await platformKvGet(ACTIVE_SESSION_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as StoredActiveSession;
+    if (!parsed || !parsed.scopeKey) return null;
+    if (parsed.mode === 'offline') return parsed;
+    if (parsed.mode === 'server' && parsed.session?.token && parsed.keyJwk) return parsed;
+    return null;
   } catch {
-    // Ignore storage removal errors
+    return null;
   }
+}
+
+function clearStoredActiveSession(): void {
+  void platformKvDelete(ACTIVE_SESSION_STORAGE_KEY);
 }
 
 async function persistActiveSession(ctx: VaultContextState): Promise<void> {
   try {
     if (ctx.mode === 'offline') {
-      const payload: StoredActiveSession = { mode: 'offline', scopeKey: ctx.scopeKey };
-      window.localStorage.setItem(ACTIVE_SESSION_STORAGE_KEY, JSON.stringify(payload));
+      const payload: StoredActiveSession = {
+        mode: 'offline',
+        serverUrl: '',
+        scopeKey: ctx.scopeKey,
+      };
+      await platformKvSet(ACTIVE_SESSION_STORAGE_KEY, JSON.stringify(payload));
       return;
     }
     if (ctx.mode === 'server' && ctx.session && ctx.vaultKey) {
       const keyJwk = await exportVaultKeyJwk(ctx.vaultKey);
       const payload: StoredActiveSession = {
         mode: 'server',
+        serverUrl: ctx.serverUrl,
         scopeKey: ctx.scopeKey,
         session: ctx.session,
         keyJwk,
       };
-      window.localStorage.setItem(ACTIVE_SESSION_STORAGE_KEY, JSON.stringify(payload));
+      await platformKvSet(ACTIVE_SESSION_STORAGE_KEY, JSON.stringify(payload));
     }
   } catch {
     // Ignore storage errors
@@ -240,6 +289,7 @@ export default function App() {
       if (params.get('autostart') === '1') {
         return {
           mode: 'offline',
+          serverUrl: '',
           session: null,
           vaultKey: null,
           scopeKey: 'local_offline_vault',
@@ -250,6 +300,7 @@ export default function App() {
         if (stored?.mode === 'offline') {
           return {
             mode: 'offline',
+            serverUrl: '',
             session: null,
             vaultKey: null,
             scopeKey: stored.scopeKey,
@@ -267,17 +318,15 @@ export default function App() {
     }
     if (window.location.hash.startsWith('#googleAuth=')) return false;
     const stored = loadStoredActiveSession();
-    return Boolean(stored && stored.mode === 'server');
+    return Boolean((stored && stored.mode === 'server') || isTauriDesktop());
   });
 
   const [notes, setNotes] = useState<NoteItem[]>([]);
   const [folders, setFolders] = useState<FolderItem[]>([]);
-  const [pending, setPending] = useState<PendingSyncState>({
-    dirtyNoteIds: [],
-    dirtyFolderIds: [],
-    lastSyncedAt: 0,
-  });
+  const [pending, setPending] = useState<PendingSyncState>(() => createDefaultPendingSyncState());
   const [vaultReady, setVaultReady] = useState(false);
+  const [realtimeState, setRealtimeState] = useState<RealtimeConnectionState>('disconnected');
+  const syncQueuedAfterFlightRef = useRef(false);
 
   const [activeNoteId, setActiveNoteId] = useState<string | null>(null);
   const [workspaceView, setWorkspaceView] = useState<'notes' | 'graph'>('notes');
@@ -285,6 +334,9 @@ export default function App() {
   const [activeTag, setActiveTag] = useState<string | null>(null);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [mcpModalOpen, setMcpModalOpen] = useState(false);
+  const [updateModalOpen, setUpdateModalOpen] = useState(false);
+  const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [importExportState, setImportExportState] = useState<ImportExportInitialState | null>(null);
   const [shareTarget, setShareTarget] = useState<{ type: 'note' | 'folder'; id: string } | null>(null);
   const [userShares, setUserShares] = useState<ShareLinkInfo[]>([]);
@@ -334,13 +386,44 @@ export default function App() {
     }, 3200);
   }, []);
 
-  // Sync dark mode class on <html>
+  const handleCheckForUpdates = useCallback(async () => {
+    setCheckingUpdate(true);
+    try {
+      const result = await checkForAppUpdate();
+      setUpdateInfo(result);
+    } finally {
+      setCheckingUpdate(false);
+    }
+  }, []);
+
+  // Silent one-time update check on desktop app launch
+  useEffect(() => {
+    if (isAdminRoute || publicShareToken || !isTauriDesktop()) return;
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      void checkForAppUpdate().then((res) => {
+        if (!cancelled && !res.error) {
+          setUpdateInfo(res);
+        }
+      });
+    }, 3000);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [isAdminRoute, publicShareToken]);
+
+  // Sync dark mode class and theme-color meta tag
   useEffect(() => {
     const root = document.documentElement;
     if (settings.theme === 'dark') {
       root.classList.add('dark');
     } else {
       root.classList.remove('dark');
+    }
+    const metaTheme = document.querySelector('meta[name="theme-color"]');
+    if (metaTheme) {
+      metaTheme.setAttribute('content', settings.theme === 'dark' ? '#0B132B' : '#F3F4F4');
     }
     saveEditorSettings(settings);
   }, [settings]);
@@ -381,13 +464,15 @@ export default function App() {
         `opennote_passphrase_${session.user.id}`,
       );
       if (savedPassphrase && savedPassphrase.length >= 6) {
+        const resolvedServerUrl = getSavedServerUrl();
         deriveVaultKey(savedPassphrase, session.user.vaultSalt)
           .then((vaultKey) => {
             const ctx: VaultContextState = {
               mode: 'server',
+              serverUrl: resolvedServerUrl,
               session,
               vaultKey,
-              scopeKey: `user_${session.user.id}`,
+              scopeKey: makeVaultScopeKey(session.user.id, resolvedServerUrl),
             };
             void persistActiveSession(ctx);
             setVaultCtx(ctx);
@@ -399,21 +484,39 @@ export default function App() {
     }
   }, [isAdminRoute]);
 
-  // Restore logged-in server session across browser refreshes (HTTPS or local)
+  // Restore logged-in server session across browser refreshes and desktop app restarts
   useEffect(() => {
     if (!restoringSession) return;
     let cancelled = false;
     (async () => {
-      const stored = loadStoredActiveSession();
-      if (!stored || stored.mode !== 'server' || !stored.session || !stored.keyJwk) {
+      const stored = await loadStoredActiveSessionAsync();
+      if (!stored) {
+        if (!cancelled) setRestoringSession(false);
+        return;
+      }
+      if (stored.mode === 'offline') {
+        if (!cancelled) {
+          setVaultCtx({
+            mode: 'offline',
+            serverUrl: '',
+            session: null,
+            vaultKey: null,
+            scopeKey: stored.scopeKey,
+          });
+          setRestoringSession(false);
+        }
+        return;
+      }
+      if (!stored.session || !stored.keyJwk) {
         if (!cancelled) setRestoringSession(false);
         return;
       }
       try {
         const importedKey = await importVaultKeyJwk(stored.keyJwk);
+        const restoredServerUrl = normalizeServerUrl(stored.serverUrl ?? getSavedServerUrl());
         let activeSession = stored.session;
         try {
-          const meRes = await fetch('/api/auth/me', {
+          const meRes = await fetch(buildApiUrl('/api/auth/me', restoredServerUrl), {
             headers: { Authorization: `Bearer ${stored.session.token}` },
           });
           if (meRes.status === 401 || meRes.status === 404) {
@@ -437,6 +540,7 @@ export default function App() {
         if (!cancelled) {
           setVaultCtx({
             mode: 'server',
+            serverUrl: restoredServerUrl,
             session: activeSession,
             vaultKey: importedKey,
             scopeKey: stored.scopeKey,
@@ -469,7 +573,7 @@ export default function App() {
     };
   }, []);
 
-  // Load local offline vault when authenticated
+  // Load local SQLite / IndexedDB vault when authenticated
   useEffect(() => {
     if (isAdminRoute || !vaultCtx) {
       setVaultReady(false);
@@ -489,23 +593,35 @@ export default function App() {
       }
 
       if (stored.notes.length === 0 && stored.folders.length === 0) {
-        const seed = createSeedWorkspace();
-        foldersRef.current = seed.folders;
-        notesRef.current = seed.notes;
-        const initialPending: PendingSyncState = {
-          dirtyNoteIds: seed.notes.map((n) => n.id),
-          dirtyFolderIds: seed.folders.map((f) => f.id),
-          lastSyncedAt: 0,
-        };
-        pendingRef.current = initialPending;
-        setFolders(seed.folders);
-        setNotes(seed.notes);
-        setPending(initialPending);
-        const restored = savedActiveId
-          ? seed.notes.find((n) => n.id === savedActiveId && !n.deleted)
-          : undefined;
-        setActiveNoteId((restored ?? seed.notes[0])?.id ?? null);
-        await saveOfflineVault(vaultCtx.scopeKey, seed.notes, seed.folders, initialPending);
+        if (vaultCtx.mode === 'offline') {
+          const seed = createSeedWorkspace();
+          foldersRef.current = seed.folders;
+          notesRef.current = seed.notes;
+          const initialPending = createDefaultPendingSyncState({
+            dirtyNoteIds: seed.notes.map((n) => n.id),
+            dirtyFolderIds: seed.folders.map((f) => f.id),
+          });
+          pendingRef.current = initialPending;
+          setFolders(seed.folders);
+          setNotes(seed.notes);
+          setPending(initialPending);
+          const restored = savedActiveId
+            ? seed.notes.find((n) => n.id === savedActiveId && !n.deleted)
+            : undefined;
+          setActiveNoteId((restored ?? seed.notes[0])?.id ?? null);
+          await saveOfflineVault(vaultCtx.scopeKey, seed.notes, seed.folders, initialPending);
+        } else {
+          // In server mode, wait for the initial delta pull before deciding whether to seed
+          // so a newly connected device never duplicates welcome notes into an existing vault!
+          const emptyPending = createDefaultPendingSyncState();
+          foldersRef.current = [];
+          notesRef.current = [];
+          pendingRef.current = emptyPending;
+          setFolders([]);
+          setNotes([]);
+          setPending(emptyPending);
+          setActiveNoteId(null);
+        }
       } else {
         foldersRef.current = stored.folders;
         notesRef.current = stored.notes;
@@ -532,19 +648,27 @@ export default function App() {
   }, [vaultCtx, isAdminRoute]);
 
   const persistLocal = useCallback(
-    (nextNotes: NoteItem[], nextFolders: FolderItem[], nextPending: PendingSyncState) => {
+    (
+      nextNotes: NoteItem[],
+      nextFolders: FolderItem[],
+      nextPending: PendingSyncState,
+      singleChangedNote?: NoteItem,
+    ) => {
       if (!vaultCtx) return;
       setSyncStatus('saving');
       if (saveTimerRef.current) {
         window.clearTimeout(saveTimerRef.current);
       }
       saveTimerRef.current = window.setTimeout(() => {
-        saveOfflineVault(vaultCtx.scopeKey, nextNotes, nextFolders, nextPending).then(() => {
+        const writeOp = singleChangedNote
+          ? upsertLocalNote(vaultCtx.scopeKey, singleChangedNote, nextPending)
+          : saveOfflineVault(vaultCtx.scopeKey, nextNotes, nextFolders, nextPending);
+        writeOp.then(() => {
           setSyncStatus((prev) =>
             prev === 'syncing' ? prev : vaultCtx.mode === 'offline' || !isOnline ? 'offline' : 'synced',
           );
         });
-      }, 180);
+      }, 140);
     },
     [vaultCtx, isOnline],
   );
@@ -554,19 +678,22 @@ export default function App() {
       if (!vaultCtx || vaultCtx.mode !== 'server' || !vaultCtx.session || !vaultCtx.vaultKey) {
         return;
       }
-      if (!navigator.onLine) {
+      if (typeof navigator !== 'undefined' && !navigator.onLine) {
         setSyncStatus('offline');
         return;
       }
       if (syncInFlightRef.current) {
+        syncQueuedAfterFlightRef.current = true;
         return;
       }
 
       const snapshotNotes = overrideNotes ?? notesRef.current;
       const snapshotFolders = overrideFolders ?? foldersRef.current;
       const snapshotPending = overridePending ?? pendingRef.current;
+      const clientId = getClientDeviceId();
 
       syncInFlightRef.current = true;
+      syncQueuedAfterFlightRef.current = false;
       setSyncStatus('syncing');
       try {
         const dirtyNotes = snapshotNotes.filter((n) => snapshotPending.dirtyNoteIds.includes(n.id));
@@ -586,6 +713,7 @@ export default function App() {
               ciphertext,
               updatedAt: note.updatedAt,
               version: note.version,
+              baseVersion: snapshotPending.noteBaseVersions[note.id],
               deleted: note.deleted,
             };
           }),
@@ -600,20 +728,25 @@ export default function App() {
               ciphertext,
               updatedAt: folder.updatedAt,
               version: folder.version,
+              baseVersion: snapshotPending.folderBaseVersions[folder.id],
               deleted: folder.deleted,
             };
           }),
         );
 
-        const res = await fetch('/api/sync', {
+        const res = await fetch(buildApiUrl('/api/sync/v2', vaultCtx.serverUrl), {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
             Authorization: `Bearer ${vaultCtx.session.token}`,
+            'X-OpenNote-Client-Id': clientId,
           },
           body: JSON.stringify({
+            clientId,
+            cursor: snapshotPending.cursor,
             notes: encryptedNotes,
             folders: encryptedFolders,
+            ackInboxIds: snapshotPending.pendingAckInboxIds,
           }),
         });
 
@@ -631,119 +764,103 @@ export default function App() {
           return;
         }
 
-        const data = (await res.json()) as {
-          notes: EncryptedEnvelope[];
-          folders: EncryptedEnvelope[];
-          mcpInbox: Array<{
-            id: string;
-            action?: 'create' | 'upsert';
-            noteId?: string;
-            folderId?: string | null;
-            folderPath?: string;
-            title: string;
-            content: string;
-            tags: string[];
-            allowDiagrams?: boolean;
-            createdAt: number;
-            updatedAt?: number;
-          }>;
-          syncedAt: number;
-        };
+        const data = (await res.json()) as SyncV2Response;
 
         const decryptedNotes: NoteItem[] = [];
-        for (const env of data.notes) {
+        for (const env of data.notes ?? []) {
           try {
             const item = await decryptPayload<NoteItem>(vaultCtx.vaultKey!, env.iv, env.ciphertext);
-            decryptedNotes.push(item);
+            decryptedNotes.push({ ...item, version: Math.max(item.version, env.version) });
           } catch {
             // Skip envelopes encrypted with a different key
           }
         }
 
         const decryptedFolders: FolderItem[] = [];
-        for (const env of data.folders) {
+        for (const env of data.folders ?? []) {
           try {
             const item = await decryptPayload<FolderItem>(vaultCtx.vaultKey!, env.iv, env.ciphertext);
-            decryptedFolders.push(item);
+            decryptedFolders.push({ ...item, version: Math.max(item.version, env.version) });
           } catch {
             // Skip
           }
         }
 
-        // Always merge against live refs so keystrokes typed while syncing are NEVER lost
-        const liveNotes = notesRef.current;
-        const liveFolders = foldersRef.current;
-        const livePending = pendingRef.current;
-
-        const baseMergedNotes = mergeVersionedItems(liveNotes, decryptedNotes);
-        let mergedFolders = mergeVersionedItems(liveFolders, decryptedFolders);
-
-        const baseNoteMap = new Map(baseMergedNotes.map((n) => [n.id, n]));
-        const activeFolderIds = new Set(
-          mergedFolders.filter((f) => !f.deleted).map((f) => f.id),
-        );
-        const inboxNotes: NoteItem[] = (data.mcpInbox ?? []).map((item) => {
-          const targetId = item.noteId || item.id;
-          const existing = baseNoteMap.get(targetId);
-          const resolvedFolderId =
-            item.folderId && activeFolderIds.has(item.folderId)
-              ? item.folderId
-              : existing?.folderId ?? null;
-          if (existing) {
-            return {
-              ...existing,
-              title: item.title || existing.title,
-              content: item.content,
-              tags: item.tags,
-              folderId: resolvedFolderId,
-              updatedAt: Math.max(Date.now(), item.updatedAt ?? Date.now(), existing.updatedAt + 1),
-              version: existing.version + 1,
-              exposeToMcp: true,
-              mcpPermission: existing.mcpPermission ?? 'readwrite',
-              allowMcpDiagrams:
-                item.allowDiagrams !== undefined
-                  ? Boolean(item.allowDiagrams)
-                  : existing.allowMcpDiagrams,
-            };
+        const decryptedConflicts: DecryptedSyncConflict[] = [];
+        for (const conflict of data.conflicts ?? []) {
+          try {
+            if (conflict.type === 'note') {
+              const serverNote = await decryptPayload<NoteItem>(
+                vaultCtx.vaultKey!,
+                conflict.serverEnvelope.iv,
+                conflict.serverEnvelope.ciphertext,
+              );
+              decryptedConflicts.push({
+                type: 'note',
+                id: conflict.id,
+                serverNote,
+                serverVersion: conflict.serverEnvelope.version,
+              });
+            } else {
+              const serverFolder = await decryptPayload<FolderItem>(
+                vaultCtx.vaultKey!,
+                conflict.serverEnvelope.iv,
+                conflict.serverEnvelope.ciphertext,
+              );
+              decryptedConflicts.push({
+                type: 'folder',
+                id: conflict.id,
+                serverFolder,
+                serverVersion: conflict.serverEnvelope.version,
+              });
+            }
+          } catch {
+            // Skip undecryptable conflict envelope
           }
-          return {
-            id: targetId,
-            title: item.title,
-            content: item.content,
-            folderId: resolvedFolderId,
-            tags: item.tags,
-            createdAt: item.createdAt,
-            updatedAt: item.updatedAt ?? Date.now(),
-            version: 1,
-            exposeToMcp: true,
-            mcpPermission: 'readwrite',
-            allowMcpDiagrams: Boolean(item.allowDiagrams),
-          };
+        }
+
+        const reconciled = reconcileSyncV2({
+          liveNotes: notesRef.current,
+          liveFolders: foldersRef.current,
+          livePending: pendingRef.current,
+          sentNoteVersions,
+          sentFolderVersions,
+          appliedNoteVersions: data.appliedNoteVersions ?? {},
+          appliedFolderVersions: data.appliedFolderVersions ?? {},
+          remoteDeltaNotes: decryptedNotes,
+          remoteDeltaFolders: decryptedFolders,
+          conflicts: decryptedConflicts,
+          mcpInbox: data.mcpInbox ?? [],
+          serverCursor: data.cursor ?? snapshotPending.cursor,
+          syncedAt: data.syncedAt ?? Date.now(),
         });
 
-        let mergedNotes = mergeVersionedItems(baseMergedNotes, inboxNotes);
+        let mergedNotes = reconciled.notes;
+        let mergedFolders = reconciled.folders;
+        let nextPending = reconciled.pending;
 
-        const stillDirtyNoteIds = livePending.dirtyNoteIds.filter((id) => {
-          const sentVer = sentNoteVersions.get(id);
-          if (sentVer === undefined) return true;
-          const liveNote = liveNotes.find((n) => n.id === id);
-          return Boolean(liveNote && liveNote.version > sentVer);
-        });
-        const stillDirtyFolderIds = livePending.dirtyFolderIds.filter((id) => {
-          const sentVer = sentFolderVersions.get(id);
-          if (sentVer === undefined) return true;
-          const liveFolder = liveFolders.find((f) => f.id === id);
-          return Boolean(liveFolder && liveFolder.version > sentVer);
-        });
+        // Brand-new account with empty local AND empty remote vault -> seed once cleanly
+        if (mergedNotes.length === 0 && mergedFolders.length === 0 && snapshotPending.lastSyncedAt === 0) {
+          const seed = createSeedWorkspace();
+          mergedNotes = seed.notes;
+          mergedFolders = seed.folders;
+          nextPending = createDefaultPendingSyncState({
+            ...nextPending,
+            dirtyNoteIds: seed.notes.map((n) => n.id),
+            dirtyFolderIds: seed.folders.map((f) => f.id),
+          });
+        }
 
-        let nextDirtyNoteIds = Array.from(
-          new Set([...stillDirtyNoteIds, ...inboxNotes.map((n) => n.id)]),
-        );
-        let nextDirtyFolderIds = Array.from(new Set(stillDirtyFolderIds));
+        if (reconciled.conflictCopiesCreated.length > 0) {
+          const count = reconciled.conflictCopiesCreated.length;
+          showNotice(
+            `Saved ${count} conflict ${count === 1 ? 'copy' : 'copies'} so no offline edits were lost.`,
+          );
+        }
 
         // Fetch & two-way sync active public HTTPS shares
         try {
-          const sharesListRes = await fetch('/api/shares', {
+          const sharesListRes = await fetch(buildApiUrl('/api/shares', vaultCtx.serverUrl), {
             headers: { Authorization: `Bearer ${vaultCtx.session.token}` },
           });
           if (sharesListRes.ok) {
@@ -768,14 +885,17 @@ export default function App() {
                 })
                 .filter((x): x is NonNullable<typeof x> => x !== null);
 
-              const shareSyncRes = await fetch('/api/shares/sync', {
-                method: 'POST',
-                headers: {
-                  'Content-Type': 'application/json',
-                  Authorization: `Bearer ${vaultCtx.session.token}`,
+              const shareSyncRes = await fetch(
+                buildApiUrl('/api/shares/sync', vaultCtx.serverUrl),
+                {
+                  method: 'POST',
+                  headers: {
+                    'Content-Type': 'application/json',
+                    Authorization: `Bearer ${vaultCtx.session.token}`,
+                  },
+                  body: JSON.stringify({ snapshots }),
                 },
-                body: JSON.stringify({ snapshots }),
-              });
+              );
               if (shareSyncRes.ok) {
                 const syncedShares = (await shareSyncRes.json()) as {
                   shares?: ShareLinkInfo[];
@@ -785,21 +905,27 @@ export default function App() {
                 setUserShares(syncedShares.shares ?? currentShares);
                 if (syncedShares.visitorNotes?.length) {
                   mergedNotes = mergeVersionedItems(mergedNotes, syncedShares.visitorNotes);
-                  nextDirtyNoteIds = Array.from(
-                    new Set([
-                      ...nextDirtyNoteIds,
-                      ...syncedShares.visitorNotes.map((n) => n.id),
-                    ]),
-                  );
+                  nextPending = {
+                    ...nextPending,
+                    dirtyNoteIds: Array.from(
+                      new Set([
+                        ...nextPending.dirtyNoteIds,
+                        ...syncedShares.visitorNotes.map((n) => n.id),
+                      ]),
+                    ),
+                  };
                 }
                 if (syncedShares.visitorFolders?.length) {
                   mergedFolders = mergeVersionedItems(mergedFolders, syncedShares.visitorFolders);
-                  nextDirtyFolderIds = Array.from(
-                    new Set([
-                      ...nextDirtyFolderIds,
-                      ...syncedShares.visitorFolders.map((f) => f.id),
-                    ]),
-                  );
+                  nextPending = {
+                    ...nextPending,
+                    dirtyFolderIds: Array.from(
+                      new Set([
+                        ...nextPending.dirtyFolderIds,
+                        ...syncedShares.visitorFolders.map((f) => f.id),
+                      ]),
+                    ),
+                  };
                 }
               }
             } else {
@@ -810,12 +936,6 @@ export default function App() {
           // Non-fatal share sync failure
         }
 
-        const nextPending: PendingSyncState = {
-          dirtyNoteIds: nextDirtyNoteIds,
-          dirtyFolderIds: nextDirtyFolderIds,
-          lastSyncedAt: data.syncedAt,
-        };
-
         notesRef.current = mergedNotes;
         foldersRef.current = mergedFolders;
         pendingRef.current = nextPending;
@@ -823,32 +943,129 @@ export default function App() {
         setFolders(mergedFolders);
         setPending(nextPending);
         await saveOfflineVault(vaultCtx.scopeKey, mergedNotes, mergedFolders, nextPending);
-        setSyncStatus(
-          nextDirtyNoteIds.length > 0 || nextDirtyFolderIds.length > 0 ? 'saving' : 'synced',
-        );
+
+        // Select a note if none is currently selected (e.g. fresh desktop login pulling server vault)
+        setActiveNoteId((currentId) => {
+          if (currentId && mergedNotes.some((n) => n.id === currentId && !n.deleted)) {
+            return currentId;
+          }
+          let savedId: string | null = null;
+          try {
+            savedId = window.localStorage.getItem(getActiveNoteStorageKey(vaultCtx.scopeKey));
+          } catch {
+            savedId = null;
+          }
+          const restored = savedId
+            ? mergedNotes.find((n) => n.id === savedId && !n.deleted)
+            : undefined;
+          const fallback =
+            restored ??
+            mergedNotes.find((n) => !n.deleted && !n.archived) ??
+            mergedNotes.find((n) => !n.deleted);
+          return fallback?.id ?? null;
+        });
+
+        // Acknowledge MCP inbox items now that they are safely persisted in local SQLite/IDB
+        if (reconciled.receivedInboxIds.length > 0) {
+          fetch(buildApiUrl('/api/sync/v2/ack', vaultCtx.serverUrl), {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${vaultCtx.session.token}`,
+            },
+            body: JSON.stringify({ inboxIds: reconciled.receivedInboxIds }),
+          })
+            .then((ackRes) => {
+              if (!ackRes.ok) return;
+              const ackSet = new Set(reconciled.receivedInboxIds);
+              const clearedPending: PendingSyncState = {
+                ...pendingRef.current,
+                pendingAckInboxIds: pendingRef.current.pendingAckInboxIds.filter(
+                  (id) => !ackSet.has(id),
+                ),
+              };
+              pendingRef.current = clearedPending;
+              setPending(clearedPending);
+            })
+            .catch(() => {
+              // Will automatically retry ack on next sync request
+            });
+        }
+
+        const hasRemainingDirty =
+          nextPending.dirtyNoteIds.length > 0 || nextPending.dirtyFolderIds.length > 0;
+        setSyncStatus(hasRemainingDirty ? 'saving' : 'synced');
+
+        if (syncQueuedAfterFlightRef.current) {
+          syncQueuedAfterFlightRef.current = false;
+          window.setTimeout(() => {
+            void syncWithServer();
+          }, 150);
+        }
       } catch {
         setSyncStatus('offline');
       } finally {
         syncInFlightRef.current = false;
       }
     },
-    [vaultCtx],
+    [vaultCtx, showNotice],
   );
 
   useEffect(() => {
     if (vaultReady && vaultCtx?.mode === 'server') {
-      syncWithServer();
+      void syncWithServer();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [vaultReady]);
+
+  // Real-time SSE wakeup stream for instant multi-device sync
+  useEffect(() => {
+    if (!vaultReady || !vaultCtx || vaultCtx.mode !== 'server' || !vaultCtx.session || !isOnline) {
+      setRealtimeState('disconnected');
+      return;
+    }
+
+    let remoteSyncTimer: number | null = null;
+    const unsubscribe = subscribeSyncEvents({
+      serverUrl: vaultCtx.serverUrl,
+      token: vaultCtx.session.token,
+      clientId: getClientDeviceId(),
+      onStateChange: setRealtimeState,
+      onRemoteChange: () => {
+        if (remoteSyncTimer !== null) {
+          window.clearTimeout(remoteSyncTimer);
+        }
+        remoteSyncTimer = window.setTimeout(() => {
+          void syncWithServer();
+        }, 120);
+      },
+    });
+
+    const handleFocusOrVisible = () => {
+      if (document.visibilityState === 'visible') {
+        void syncWithServer();
+      }
+    };
+    window.addEventListener('focus', handleFocusOrVisible);
+    document.addEventListener('visibilitychange', handleFocusOrVisible);
+
+    return () => {
+      if (remoteSyncTimer !== null) {
+        window.clearTimeout(remoteSyncTimer);
+      }
+      window.removeEventListener('focus', handleFocusOrVisible);
+      document.removeEventListener('visibilitychange', handleFocusOrVisible);
+      unsubscribe();
+    };
+  }, [vaultReady, vaultCtx, isOnline, syncWithServer]);
 
   useEffect(() => {
     if (!vaultCtx || vaultCtx.mode !== 'server' || !isOnline) return;
     if (pending.dirtyNoteIds.length === 0 && pending.dirtyFolderIds.length === 0) return;
 
     const timer = window.setTimeout(() => {
-      syncWithServer();
-    }, 1800);
+      void syncWithServer();
+    }, 900);
     return () => window.clearTimeout(timer);
   }, [vaultCtx, isOnline, pending, syncWithServer]);
 
@@ -949,7 +1166,7 @@ export default function App() {
       pendingRef.current = nextPending;
       setNotes(nextNotes);
       setPending(nextPending);
-      persistLocal(nextNotes, foldersRef.current, nextPending);
+      persistLocal(nextNotes, foldersRef.current, nextPending, updatedNote);
     },
     [persistLocal, syncHistoryMeta],
   );
@@ -1997,7 +2214,7 @@ export default function App() {
       });
     }
 
-    await fetch('/api/mcp-bridge/sync', {
+    await fetch(buildApiUrl('/api/mcp-bridge/sync', vaultCtx.serverUrl), {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -2228,8 +2445,9 @@ export default function App() {
 
   if (restoringSession) {
     return (
-      <div className="h-screen flex items-center justify-center bg-white dark:bg-slate-950 text-slate-500 dark:text-slate-400 text-sm">
-        Restoring encrypted session...
+      <div className="h-screen flex flex-col items-center justify-center gap-3 bg-[var(--background)] text-slate-500 dark:text-slate-400 text-sm">
+        <OpenNoteLogo theme={settings.theme} className="h-6 w-auto opacity-90" />
+        <span>Restoring encrypted session...</span>
       </div>
     );
   }
@@ -2237,6 +2455,13 @@ export default function App() {
   if (!vaultCtx) {
     return (
       <AuthGate
+        theme={settings.theme}
+        onToggleTheme={() =>
+          setSettings((prev) => ({
+            ...prev,
+            theme: prev.theme === 'dark' ? 'light' : 'dark',
+          }))
+        }
         pendingGoogleSession={pendingGoogleSession}
         initialAuthError={initialAuthError}
         initialResetToken={resetParams?.token ?? null}
@@ -2248,10 +2473,11 @@ export default function App() {
             window.history.replaceState(null, '', window.location.pathname);
           }
         }}
-        onAuthenticated={({ mode, session, vaultKey, scopeKey }) => {
+        onAuthenticated={({ mode, serverUrl, session, vaultKey, scopeKey }) => {
           setPendingGoogleSession(null);
           const nextCtx: VaultContextState = {
             mode,
+            serverUrl: normalizeServerUrl(serverUrl ?? ''),
             session: session ?? null,
             vaultKey: vaultKey ?? null,
             scopeKey,
@@ -2265,8 +2491,9 @@ export default function App() {
 
   if (!vaultReady) {
     return (
-      <div className="h-screen flex items-center justify-center bg-white dark:bg-slate-950 text-slate-500 dark:text-slate-400 text-sm">
-        Unlocking vault...
+      <div className="h-screen flex flex-col items-center justify-center gap-3 bg-[var(--background)] text-slate-500 dark:text-slate-400 text-sm">
+        <OpenNoteLogo theme={settings.theme} className="h-6 w-auto opacity-90" />
+        <span>Unlocking vault...</span>
       </div>
     );
   }
@@ -2278,7 +2505,7 @@ export default function App() {
     : 0;
 
   return (
-    <div className="h-screen flex bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 overflow-hidden">
+    <div className="h-screen flex bg-[var(--background)] text-[var(--text)] overflow-hidden">
       <Sidebar
         isOpen={sidebarOpen}
         onCloseMobile={() => setSidebarOpen(false)}
@@ -2338,7 +2565,7 @@ export default function App() {
       {/* Main Workspace */}
       <div className="flex-1 flex flex-col min-w-0 h-full">
         {/* Top Bar */}
-        <header className="h-14 px-4 2xl:px-8 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-4 bg-white dark:bg-slate-950 shrink-0">
+        <header className="h-14 px-4 2xl:px-8 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-4 bg-white/95 dark:bg-slate-950 shrink-0">
           <div className="flex items-center gap-3 min-w-0">
             <button
               type="button"
@@ -2350,9 +2577,7 @@ export default function App() {
             </button>
 
             <nav aria-label="Breadcrumb" className="flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400 min-w-0 truncate">
-              <span className="font-semibold text-slate-800 dark:text-slate-200 shrink-0">
-                opennote
-              </span>
+              <OpenNoteLogo theme={settings.theme} className="h-3.5 w-auto shrink-0" />
               {activeNote?.archived && (
                 <>
                   <span aria-hidden="true">/</span>
@@ -2386,19 +2611,19 @@ export default function App() {
           <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
-              onClick={() => syncWithServer()}
+              onClick={() => void syncWithServer()}
               disabled={vaultCtx.mode === 'offline'}
               aria-label="Sync vault"
               title={
                 vaultCtx.mode === 'offline'
-                  ? 'Offline Vault (stored in this browser)'
+                  ? `Offline Vault (${isTauriDesktop() ? 'Local SQLite' : 'Browser Storage'})`
                   : syncStatus === 'saving'
-                    ? 'Saving encrypted changes...'
+                    ? 'Saving encrypted changes locally...'
                     : syncStatus === 'syncing'
-                      ? 'Syncing encrypted vault...'
+                      ? `Syncing with ${vaultCtx.serverUrl || 'server'}...`
                       : syncStatus === 'offline'
-                        ? 'Offline Queued — click to retry sync'
-                        : `Synced (${getSyncUserLabel(vaultCtx.session?.user)}) — click to sync now`
+                        ? `Offline (${pending.dirtyNoteIds.length + pending.dirtyFolderIds.length} queued) — click to retry`
+                        : `Synced (${getSyncUserLabel(vaultCtx.session?.user)}) · ${vaultCtx.serverUrl || 'same-origin'} · ${realtimeState === 'live' ? 'Live push active' : 'Polling'} — click to sync now`
               }
               className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0"
             >
@@ -2407,17 +2632,29 @@ export default function App() {
               ) : syncStatus === 'syncing' ? (
                 <RefreshCw className="w-3.5 h-3.5 animate-spin text-indigo-600 dark:text-indigo-400 shrink-0" />
               ) : (
-                <Cloud className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                <span className="relative inline-flex items-center shrink-0">
+                  <Cloud className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                  {realtimeState === 'live' && (
+                    <span
+                      className="absolute -top-0.5 -right-0.5 w-1.5 h-1.5 rounded-full bg-emerald-500 ring-1 ring-white dark:ring-slate-950"
+                      aria-hidden="true"
+                    />
+                  )}
+                </span>
               )}
-              <span className="hidden sm:inline max-w-[140px] truncate">
+              <span className="hidden sm:inline max-w-[160px] truncate">
                 {vaultCtx.mode === 'offline'
-                  ? 'Offline Vault'
+                  ? isTauriDesktop()
+                    ? 'Local SQLite'
+                    : 'Offline Vault'
                   : syncStatus === 'saving'
                     ? 'Saving...'
                     : syncStatus === 'syncing'
                       ? 'Syncing...'
                       : syncStatus === 'offline'
-                        ? 'Offline Queued'
+                        ? pending.dirtyNoteIds.length + pending.dirtyFolderIds.length > 0
+                          ? `Offline (${pending.dirtyNoteIds.length + pending.dirtyFolderIds.length})`
+                          : 'Offline'
                         : getSyncUserLabel(vaultCtx.session?.user)}
               </span>
             </button>
@@ -2495,6 +2732,35 @@ export default function App() {
             >
               <Plug className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
               <span>MCP Connect</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setUpdateModalOpen(true)}
+              aria-label="Check for updates"
+              title={
+                updateInfo?.updateAvailable
+                  ? `Update available: v${updateInfo.latestVersion} — click to update`
+                  : `opennote v${updateInfo?.currentVersion ?? APP_VERSION} — check for updates`
+              }
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                updateInfo?.updateAvailable
+                  ? 'border-indigo-500 bg-indigo-50 dark:bg-indigo-950/70 text-indigo-700 dark:text-indigo-300'
+                  : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
+              }`}
+            >
+              <ArrowUpCircle
+                className={`w-3.5 h-3.5 ${
+                  updateInfo?.updateAvailable
+                    ? 'text-indigo-600 dark:text-indigo-400'
+                    : 'text-slate-500 dark:text-slate-400'
+                }`}
+              />
+              <span className="hidden xl:inline font-mono">
+                {updateInfo?.updateAvailable
+                  ? `Update v${updateInfo.latestVersion}`
+                  : `v${updateInfo?.currentVersion ?? APP_VERSION}`}
+              </span>
             </button>
 
             <button
@@ -3198,6 +3464,7 @@ export default function App() {
         isOpen={mcpModalOpen}
         onClose={() => setMcpModalOpen(false)}
         session={vaultCtx.session}
+        serverUrl={vaultCtx.serverUrl}
         folders={folders}
         notes={notes}
         onSetNotesMcpPermission={handleSetNotesMcpPermission}
@@ -3209,6 +3476,7 @@ export default function App() {
         isOpen={Boolean(shareTarget)}
         target={shareTarget}
         session={vaultCtx.session}
+        serverUrl={vaultCtx.serverUrl}
         folders={folders}
         notes={notes}
         existingShare={
@@ -3239,6 +3507,14 @@ export default function App() {
         onImportBundle={handleImportBundle}
         onExportSuccess={(msg) => showNotice(msg)}
         onClose={() => setImportExportState(null)}
+      />
+
+      <UpdateModal
+        isOpen={updateModalOpen}
+        updateInfo={updateInfo}
+        checking={checkingUpdate}
+        onCheckNow={handleCheckForUpdates}
+        onClose={() => setUpdateModalOpen(false)}
       />
     </div>
   );

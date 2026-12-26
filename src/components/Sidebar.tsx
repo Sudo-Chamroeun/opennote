@@ -32,6 +32,7 @@ import {
   type FolderTreeNode,
 } from '../utils/vault';
 import { IconColorPicker } from './IconColorPicker';
+import { OpenNoteLogo } from './OpenNoteLogo';
 import { VaultIcon } from './VaultIcons';
 
 interface SidebarProps {
@@ -855,9 +856,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       {/* Sidebar Header + Search */}
       <div className="p-3 border-b border-slate-200 dark:border-slate-800 space-y-2.5">
         <div className="flex items-center justify-between gap-2">
-          <span className="text-sm font-bold tracking-tight text-slate-900 dark:text-white">
-            opennote
-          </span>
+          <OpenNoteLogo className="h-[18px] w-auto" />
           <div className="flex items-center gap-1">
             <button
               type="button"

@@ -1,0 +1,7 @@
+# Use this override to build the Docker image from local source instead of pulling GHCR:
+#   docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d --build
+services:
+  opennote:
+    build:
+      context: .
+      dockerfile: Dockerfile

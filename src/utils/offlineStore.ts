@@ -1,4 +1,5 @@
 import type { EditorSettings, FolderItem, NoteItem } from '../types';
+import { invokeDesktop, isTauriDesktop } from './platform';
 
 const DB_NAME = 'folio_vault_db';
 const DB_VERSION = 1;
@@ -7,6 +8,32 @@ export interface PendingSyncState {
   dirtyNoteIds: string[];
   dirtyFolderIds: string[];
   lastSyncedAt: number;
+  cursor: number;
+  noteBaseVersions: Record<string, number>;
+  folderBaseVersions: Record<string, number>;
+  pendingAckInboxIds: string[];
+}
+
+export function createDefaultPendingSyncState(
+  partial?: Partial<PendingSyncState> | null,
+): PendingSyncState {
+  return {
+    dirtyNoteIds: Array.isArray(partial?.dirtyNoteIds) ? partial!.dirtyNoteIds : [],
+    dirtyFolderIds: Array.isArray(partial?.dirtyFolderIds) ? partial!.dirtyFolderIds : [],
+    lastSyncedAt: typeof partial?.lastSyncedAt === 'number' ? partial.lastSyncedAt : 0,
+    cursor: typeof partial?.cursor === 'number' && partial.cursor >= 0 ? partial.cursor : 0,
+    noteBaseVersions:
+      partial?.noteBaseVersions && typeof partial.noteBaseVersions === 'object'
+        ? { ...partial.noteBaseVersions }
+        : {},
+    folderBaseVersions:
+      partial?.folderBaseVersions && typeof partial.folderBaseVersions === 'object'
+        ? { ...partial.folderBaseVersions }
+        : {},
+    pendingAckInboxIds: Array.isArray(partial?.pendingAckInboxIds)
+      ? partial!.pendingAckInboxIds
+      : [],
+  };
 }
 
 function openDatabase(): Promise<IDBDatabase> {
@@ -58,17 +85,30 @@ function txGetAll<T>(storeName: string, scopeKey: string): Promise<T[]> {
     });
 }
 
+async function txPutOne<T extends { id: string }>(
+  storeName: string,
+  scopeKey: string,
+  item: T,
+): Promise<void> {
+  try {
+    const db = await openDatabase();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(storeName, 'readwrite');
+      const store = tx.objectStore(storeName);
+      store.put({ ...item, id: `${scopeKey}::${item.id}`, _rawId: item.id, _scope: scopeKey });
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+  } catch {
+    // Fallback ignored — full batch save handles localStorage fallback
+  }
+}
+
 async function txReplaceScope<T extends { id: string }>(
   storeName: string,
   scopeKey: string,
   items: T[],
 ): Promise<void> {
-  try {
-    localStorage.setItem(`${DB_NAME}:${scopeKey}:${storeName}`, JSON.stringify(items));
-  } catch {
-    // ignore storage quota errors on fallback
-  }
-
   try {
     const db = await openDatabase();
     await new Promise<void>((resolve, reject) => {
@@ -77,8 +117,9 @@ async function txReplaceScope<T extends { id: string }>(
       const getAllReq = store.getAll();
       getAllReq.onsuccess = () => {
         const existing = (getAllReq.result as Array<{ id: string; _scope?: string }>) ?? [];
+        const keepKeys = new Set(items.map((item) => `${scopeKey}::${item.id}`));
         for (const row of existing) {
-          if (row._scope === scopeKey) {
+          if (row._scope === scopeKey && !keepKeys.has(row.id)) {
             store.delete(row.id);
           }
         }
@@ -90,8 +131,18 @@ async function txReplaceScope<T extends { id: string }>(
       tx.onerror = () => reject(tx.error);
     });
   } catch {
-    // localStorage fallback already updated
+    try {
+      localStorage.setItem(`${DB_NAME}:${scopeKey}:${storeName}`, JSON.stringify(items));
+    } catch {
+      // ignore storage quota errors on fallback
+    }
   }
+}
+
+interface NativeVaultLoadPayload {
+  notes: NoteItem[];
+  folders: FolderItem[];
+  syncMeta?: Partial<PendingSyncState> | null;
 }
 
 export async function loadOfflineVault(scopeKey: string): Promise<{
@@ -99,6 +150,15 @@ export async function loadOfflineVault(scopeKey: string): Promise<{
   folders: FolderItem[];
   pending: PendingSyncState;
 }> {
+  if (isTauriDesktop()) {
+    const payload = await invokeDesktop<NativeVaultLoadPayload>('vault_load', { scopeKey });
+    return {
+      notes: Array.isArray(payload.notes) ? payload.notes : [],
+      folders: Array.isArray(payload.folders) ? payload.folders : [],
+      pending: createDefaultPendingSyncState(payload.syncMeta),
+    };
+  }
+
   const [rawNotes, rawFolders] = await Promise.all([
     txGetAll<NoteItem & { _rawId?: string }>('notes', scopeKey),
     txGetAll<FolderItem & { _rawId?: string }>('folders', scopeKey),
@@ -114,17 +174,17 @@ export async function loadOfflineVault(scopeKey: string): Promise<{
     id: _rawId ?? rest.id.replace(`${scopeKey}::`, ''),
   })) as FolderItem[];
 
-  let pending: PendingSyncState = { dirtyNoteIds: [], dirtyFolderIds: [], lastSyncedAt: 0 };
+  let rawPending: Partial<PendingSyncState> | null = null;
   try {
-    const rawPending = localStorage.getItem(`${DB_NAME}:${scopeKey}:pending`);
-    if (rawPending) {
-      pending = JSON.parse(rawPending) as PendingSyncState;
+    const raw = localStorage.getItem(`${DB_NAME}:${scopeKey}:pending`);
+    if (raw) {
+      rawPending = JSON.parse(raw) as Partial<PendingSyncState>;
     }
   } catch {
-    // default empty
+    rawPending = null;
   }
 
-  return { notes, folders, pending };
+  return { notes, folders, pending: createDefaultPendingSyncState(rawPending) };
 }
 
 export async function saveOfflineVault(
@@ -133,6 +193,16 @@ export async function saveOfflineVault(
   folders: FolderItem[],
   pending: PendingSyncState,
 ): Promise<void> {
+  if (isTauriDesktop()) {
+    await invokeDesktop<void>('vault_save_batch', {
+      scopeKey,
+      notes,
+      folders,
+      syncMeta: pending,
+    });
+    return;
+  }
+
   try {
     localStorage.setItem(`${DB_NAME}:${scopeKey}:pending`, JSON.stringify(pending));
   } catch {
@@ -142,6 +212,48 @@ export async function saveOfflineVault(
     txReplaceScope('notes', scopeKey, notes),
     txReplaceScope('folders', scopeKey, folders),
   ]);
+}
+
+export async function upsertLocalNote(
+  scopeKey: string,
+  note: NoteItem,
+  pending: PendingSyncState,
+): Promise<void> {
+  if (isTauriDesktop()) {
+    await invokeDesktop<void>('vault_upsert_note', {
+      scopeKey,
+      note,
+      syncMeta: pending,
+    });
+    return;
+  }
+  try {
+    localStorage.setItem(`${DB_NAME}:${scopeKey}:pending`, JSON.stringify(pending));
+  } catch {
+    // ignore
+  }
+  await txPutOne('notes', scopeKey, note);
+}
+
+export async function upsertLocalFolder(
+  scopeKey: string,
+  folder: FolderItem,
+  pending: PendingSyncState,
+): Promise<void> {
+  if (isTauriDesktop()) {
+    await invokeDesktop<void>('vault_upsert_folder', {
+      scopeKey,
+      folder,
+      syncMeta: pending,
+    });
+    return;
+  }
+  try {
+    localStorage.setItem(`${DB_NAME}:${scopeKey}:pending`, JSON.stringify(pending));
+  } catch {
+    // ignore
+  }
+  await txPutOne('folders', scopeKey, folder);
 }
 
 export function loadEditorSettings(): EditorSettings {
@@ -156,7 +268,7 @@ export function loadEditorSettings(): EditorSettings {
   return {
     fontFamily: 'sans',
     fontSize: 15,
-    theme: 'light',
+    theme: 'dark',
     viewMode: 'split',
   };
 }
@@ -166,5 +278,11 @@ export function saveEditorSettings(settings: EditorSettings): void {
     localStorage.setItem(`${DB_NAME}:settings`, JSON.stringify(settings));
   } catch {
     // ignore
+  }
+  if (isTauriDesktop()) {
+    void invokeDesktop<void>('kv_set', {
+      key: `${DB_NAME}:settings`,
+      value: JSON.stringify(settings),
+    }).catch(() => {});
   }
 }

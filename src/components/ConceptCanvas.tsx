@@ -87,9 +87,9 @@ function renderShapeSvg(
   const palette = SHAPE_COLORS[node.color] ?? SHAPE_COLORS.slate;
   const fill = theme === 'dark' ? palette.fillDark : palette.fillLight;
   const stroke = isConnectSource
-    ? '#0ea5e9'
+    ? '#5BC0BE'
     : isSelected
-      ? '#4f46e5'
+      ? '#5BC0BE'
       : theme === 'dark'
         ? palette.strokeDark
         : palette.strokeLight;
@@ -99,8 +99,8 @@ function renderShapeSvg(
     const labelBg =
       isSelected
         ? theme === 'dark'
-          ? 'rgba(30,41,59,0.88)'
-          : 'rgba(238,242,255,0.92)'
+          ? 'rgba(28,37,65,0.92)'
+          : 'rgba(230,246,246,0.94)'
         : readOnly
           ? 'transparent'
           : theme === 'dark'
@@ -1086,7 +1086,7 @@ export const ConceptCanvas: React.FC<ConceptCanvasProps> = ({
                   width={10}
                   height={10}
                   rx={2}
-                  fill="#4f46e5"
+                  fill="#5BC0BE"
                   stroke="#ffffff"
                   strokeWidth={1.5}
                   className="cursor-nwse-resize"
@@ -1117,7 +1117,7 @@ export const ConceptCanvas: React.FC<ConceptCanvasProps> = ({
           const palette = SHAPE_COLORS[edgeColorKey] ?? SHAPE_COLORS.slate;
           const isSelected = selectedEdgeId === edge.id;
           const stroke = isSelected
-            ? '#4f46e5'
+            ? '#5BC0BE'
             : theme === 'dark'
               ? palette.strokeDark
               : palette.strokeLight;
@@ -1194,7 +1194,7 @@ export const ConceptCanvas: React.FC<ConceptCanvasProps> = ({
                       width={Math.max(48, edge.label.length * 7.2 + 16)}
                       height={22}
                       rx={6}
-                      fill={theme === 'dark' ? '#0f172a' : '#ffffff'}
+                      fill={theme === 'dark' ? '#1C2541' : '#ffffff'}
                       stroke={stroke}
                       strokeWidth={1}
                     />
@@ -1203,7 +1203,7 @@ export const ConceptCanvas: React.FC<ConceptCanvasProps> = ({
                       dominantBaseline="central"
                       fontSize={11}
                       fontWeight={500}
-                      fill={theme === 'dark' ? '#e2e8f0' : '#1e293b'}
+                      fill={theme === 'dark' ? '#F3F4F4' : '#2C2C2C'}
                     >
                       {edge.label}
                     </text>
@@ -1227,7 +1227,7 @@ export const ConceptCanvas: React.FC<ConceptCanvasProps> = ({
                     cy={mid.point.y}
                     r={5}
                     fill="#ffffff"
-                    stroke="#6366f1"
+                    stroke="#5BC0BE"
                     strokeWidth={1.5}
                     className="cursor-move opacity-85 hover:opacity-100"
                     onClick={(e) => e.stopPropagation()}
@@ -1305,7 +1305,7 @@ export const ConceptCanvas: React.FC<ConceptCanvasProps> = ({
                   cx={geom.p2.x}
                   cy={geom.p2.y}
                   r={6.5}
-                  fill="#4f46e5"
+                  fill="#5BC0BE"
                   stroke="#ffffff"
                   strokeWidth={2}
                   className="cursor-grab active:cursor-grabbing"

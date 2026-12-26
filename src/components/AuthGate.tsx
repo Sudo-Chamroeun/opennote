@@ -1,9 +1,35 @@
 import React, { useEffect, useState } from 'react';
-import { ArrowLeft, KeyRound, Lock, Mail, ShieldCheck, WifiOff } from 'lucide-react';
-import type { AuthSession } from '../types';
+import {
+  ArrowLeft,
+  CheckCircle2,
+  KeyRound,
+  Mail,
+  Monitor,
+  Moon,
+  RefreshCw,
+  Server,
+  ShieldCheck,
+  Sun,
+  WifiOff,
+} from 'lucide-react';
+import type { AuthSession, ThemeMode } from '../types';
+import {
+  buildApiUrl,
+  checkServerHealth,
+  getSavedServerUrl,
+  loadSavedServerUrl,
+  makeVaultScopeKey,
+  normalizeServerUrl,
+  setSavedServerUrl,
+  type ServerHealthInfo,
+} from '../utils/apiClient';
 import { deriveVaultKey, generateSaltBase64 } from '../utils/crypto';
+import { isTauriDesktop } from '../utils/platform';
+import { OpenNoteLogo } from './OpenNoteLogo';
 
 interface AuthGateProps {
+  theme?: ThemeMode;
+  onToggleTheme?: () => void;
   pendingGoogleSession?: AuthSession | null;
   initialAuthError?: string | null;
   initialResetToken?: string | null;
@@ -12,6 +38,7 @@ interface AuthGateProps {
   onClearResetParams?: () => void;
   onAuthenticated: (params: {
     mode: 'server' | 'offline';
+    serverUrl?: string;
     session?: AuthSession;
     vaultKey?: CryptoKey;
     scopeKey: string;
@@ -19,6 +46,8 @@ interface AuthGateProps {
 }
 
 export const AuthGate: React.FC<AuthGateProps> = ({
+  theme = 'dark',
+  onToggleTheme,
   pendingGoogleSession,
   initialAuthError,
   initialResetToken,
@@ -42,6 +71,12 @@ export const AuthGate: React.FC<AuthGateProps> = ({
   const [googlePassphrase, setGooglePassphrase] = useState('');
   const [googleConfirmPassphrase, setGoogleConfirmPassphrase] = useState('');
 
+  const isDesktop = isTauriDesktop();
+  const [serverUrl, setServerUrl] = useState<string>(() => getSavedServerUrl());
+  const [showServerInput, setShowServerInput] = useState<boolean>(() => isDesktop || Boolean(getSavedServerUrl()));
+  const [serverHealth, setServerHealth] = useState<ServerHealthInfo | null>(null);
+  const [checkingServer, setCheckingServer] = useState(false);
+
   const [providers, setProviders] = useState<{ googleEnabled: boolean; smtpEnabled: boolean }>({
     googleEnabled: false,
     smtpEnabled: false,
@@ -51,23 +86,90 @@ export const AuthGate: React.FC<AuthGateProps> = ({
   const [infoMessage, setInfoMessage] = useState<string | null>(null);
 
   useEffect(() => {
-    fetch('/api/auth/providers')
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data) => {
-        if (data) {
+    let cancelled = false;
+    void loadSavedServerUrl().then((loaded) => {
+      if (!cancelled) {
+        setServerUrl(loaded);
+        if (loaded) setShowServerInput(true);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const verifyServerConnection = async (rawTarget?: string) => {
+    const target = normalizeServerUrl(rawTarget !== undefined ? rawTarget : serverUrl);
+    if (isDesktop && !target) {
+      setServerHealth({
+        ok: false,
+        serverUrl: '',
+        error: 'Enter your self-hosted Docker server URL (e.g. http://192.168.1.50:10083).',
+      });
+      return null;
+    }
+    setCheckingServer(true);
+    const result = await checkServerHealth(target);
+    setServerHealth(result);
+    setCheckingServer(false);
+    if (result.ok) {
+      setSavedServerUrl(target);
+      try {
+        const provRes = await fetch(buildApiUrl('/api/auth/providers', target));
+        if (provRes.ok) {
+          const data = await provRes.json();
           setProviders({
             googleEnabled: Boolean(data.googleEnabled),
             smtpEnabled: Boolean(data.smtpEnabled),
           });
         }
-      })
-      .catch(() => {});
-  }, []);
+      } catch {
+        // Non-fatal
+      }
+    }
+    return result;
+  };
+
+  useEffect(() => {
+    let cancelled = false;
+    const target = normalizeServerUrl(serverUrl);
+    if (isDesktop && !target) return;
+    const timer = window.setTimeout(() => {
+      fetch(buildApiUrl('/api/auth/providers', target))
+        .then((res) => (res.ok ? res.json() : null))
+        .then((data) => {
+          if (!cancelled && data) {
+            setProviders({
+              googleEnabled: Boolean(data.googleEnabled),
+              smtpEnabled: Boolean(data.smtpEnabled),
+            });
+          }
+        })
+        .catch(() => {});
+
+      if (isDesktop && target) {
+        void checkServerHealth(target).then((res) => {
+          if (!cancelled) setServerHealth(res);
+        });
+      }
+    }, 250);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [serverUrl, isDesktop]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
     setInfoMessage(null);
+
+    const normalizedServer = normalizeServerUrl(serverUrl);
+    if (isDesktop && !normalizedServer) {
+      setError('Enter your central opennote server URL before logging in.');
+      return;
+    }
 
     if (tab === 'register' && password !== confirmPassword) {
       setError('Passwords do not match.');
@@ -76,7 +178,11 @@ export const AuthGate: React.FC<AuthGateProps> = ({
 
     setLoading(true);
     try {
-      const endpoint = tab === 'register' ? '/api/auth/register' : '/api/auth/login';
+      setSavedServerUrl(normalizedServer);
+      const endpoint = buildApiUrl(
+        tab === 'register' ? '/api/auth/register' : '/api/auth/login',
+        normalizedServer,
+      );
       const bodyPayload =
         tab === 'register'
           ? { email, password, name, vaultSalt: generateSaltBase64() }
@@ -97,12 +203,17 @@ export const AuthGate: React.FC<AuthGateProps> = ({
       const vaultKey = await deriveVaultKey(password, session.user.vaultSalt);
       onAuthenticated({
         mode: 'server',
+        serverUrl: normalizedServer,
         session,
         vaultKey,
-        scopeKey: `user_${session.user.id}`,
+        scopeKey: makeVaultScopeKey(session.user.id, normalizedServer),
       });
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to authenticate');
+      setError(
+        err instanceof Error
+          ? err.message
+          : 'Unable to authenticate with the configured opennote server',
+      );
     } finally {
       setLoading(false);
     }
@@ -118,7 +229,8 @@ export const AuthGate: React.FC<AuthGateProps> = ({
     }
     setLoading(true);
     try {
-      const res = await fetch('/api/auth/forgot-password', {
+      const normalizedServer = normalizeServerUrl(serverUrl);
+      const res = await fetch(buildApiUrl('/api/auth/forgot-password', normalizedServer), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email: email.trim() }),
@@ -151,7 +263,8 @@ export const AuthGate: React.FC<AuthGateProps> = ({
     }
     setLoading(true);
     try {
-      const res = await fetch('/api/auth/reset-password', {
+      const normalizedServer = normalizeServerUrl(serverUrl);
+      const res = await fetch(buildApiUrl('/api/auth/reset-password', normalizedServer), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -186,7 +299,8 @@ export const AuthGate: React.FC<AuthGateProps> = ({
       );
       return;
     }
-    window.location.href = '/api/auth/google/start';
+    const normalizedServer = normalizeServerUrl(serverUrl);
+    window.location.href = buildApiUrl('/api/auth/google/start', normalizedServer);
   };
 
   const handleUnlockGoogleVault = async (e: React.FormEvent) => {
@@ -206,8 +320,9 @@ export const AuthGate: React.FC<AuthGateProps> = ({
 
     setLoading(true);
     try {
+      const normalizedServer = normalizeServerUrl(serverUrl);
       if (needsPassword) {
-        const res = await fetch('/api/auth/set-password', {
+        const res = await fetch(buildApiUrl('/api/auth/set-password', normalizedServer), {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
@@ -231,12 +346,13 @@ export const AuthGate: React.FC<AuthGateProps> = ({
       const vaultKey = await deriveVaultKey(passphrase, pendingGoogleSession.user.vaultSalt);
       onAuthenticated({
         mode: 'server',
+        serverUrl: normalizedServer,
         session: {
           ...pendingGoogleSession,
           user: { ...pendingGoogleSession.user, hasPassword: true },
         },
         vaultKey,
-        scopeKey: `user_${pendingGoogleSession.user.id}`,
+        scopeKey: makeVaultScopeKey(pendingGoogleSession.user.id, normalizedServer),
       });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to unlock vault');
@@ -258,9 +374,24 @@ export const AuthGate: React.FC<AuthGateProps> = ({
       <div className="min-h-screen flex items-center justify-center bg-slate-50 dark:bg-slate-950 px-4 py-12">
         <div className="w-full max-w-md rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 sm:p-8 space-y-5">
           <div className="space-y-1.5">
-            <div className="inline-flex items-center gap-2 text-indigo-600 dark:text-indigo-400">
-              <KeyRound className="w-5 h-5" />
-              <span className="text-sm font-semibold">opennote · Google Account Connected</span>
+            <div className="flex items-center justify-between gap-2">
+              <div className="inline-flex items-center gap-2.5">
+                <OpenNoteLogo theme={theme} className="h-5 w-auto" />
+                <span className="inline-flex items-center gap-1 text-xs font-medium text-indigo-600 dark:text-indigo-400">
+                  <KeyRound className="w-3.5 h-3.5" />
+                  Google Connected
+                </span>
+              </div>
+              {onToggleTheme && (
+                <button
+                  type="button"
+                  onClick={onToggleTheme}
+                  aria-label={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
+                  className="p-1.5 rounded-lg text-slate-500 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+                >
+                  {theme === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+                </button>
+              )}
             </div>
             <h1 className="text-xl font-bold tracking-tight text-slate-900 dark:text-white">
               {needsPassword ? 'Set your account password' : 'Unlock your encrypted vault'}
@@ -371,9 +502,18 @@ export const AuthGate: React.FC<AuthGateProps> = ({
       <div className="min-h-screen flex items-center justify-center bg-slate-50 dark:bg-slate-950 px-4 py-12">
         <div className="w-full max-w-md rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 sm:p-8 space-y-5">
           <div className="space-y-2">
-            <div className="inline-flex items-center gap-2 text-indigo-600 dark:text-indigo-400">
-              <Mail className="w-5 h-5" />
-              <span className="text-sm font-semibold">opennote</span>
+            <div className="flex items-center justify-between gap-2">
+              <OpenNoteLogo theme={theme} className="h-5 w-auto" />
+              {onToggleTheme && (
+                <button
+                  type="button"
+                  onClick={onToggleTheme}
+                  aria-label={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
+                  className="p-1.5 rounded-lg text-slate-500 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+                >
+                  {theme === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+                </button>
+              )}
             </div>
             <h1 className="text-xl font-bold tracking-tight text-slate-900 dark:text-white">
               Reset your password
@@ -455,9 +595,18 @@ export const AuthGate: React.FC<AuthGateProps> = ({
       <div className="min-h-screen flex items-center justify-center bg-slate-50 dark:bg-slate-950 px-4 py-12">
         <div className="w-full max-w-md rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 sm:p-8 space-y-5">
           <div className="space-y-2">
-            <div className="inline-flex items-center gap-2 text-indigo-600 dark:text-indigo-400">
-              <KeyRound className="w-5 h-5" />
-              <span className="text-sm font-semibold">opennote</span>
+            <div className="flex items-center justify-between gap-2">
+              <OpenNoteLogo theme={theme} className="h-5 w-auto" />
+              {onToggleTheme && (
+                <button
+                  type="button"
+                  onClick={onToggleTheme}
+                  aria-label={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
+                  className="p-1.5 rounded-lg text-slate-500 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+                >
+                  {theme === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+                </button>
+              )}
             </div>
             <h1 className="text-xl font-bold tracking-tight text-slate-900 dark:text-white">
               Choose a new password
@@ -545,19 +694,129 @@ export const AuthGate: React.FC<AuthGateProps> = ({
   return (
     <div className="min-h-screen flex items-center justify-center bg-slate-50 dark:bg-slate-950 px-4 py-12">
       <div className="w-full max-w-md rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 sm:p-8 space-y-5">
-        <div className="space-y-2">
-          <div className="inline-flex items-center gap-2 text-indigo-600 dark:text-indigo-400">
-            <Lock className="w-5 h-5" />
-            <span className="text-sm font-semibold">opennote</span>
+        <div className="space-y-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <div className="inline-flex items-center gap-2.5">
+              <OpenNoteLogo theme={theme} className="h-6 w-auto" />
+              {isDesktop && (
+                <span className="inline-flex items-center gap-1 text-[11px] font-medium px-2 py-0.5 rounded-full bg-indigo-50 dark:bg-indigo-950/80 text-indigo-700 dark:text-indigo-400 border border-indigo-200 dark:border-slate-700">
+                  <Monitor className="w-3 h-3" />
+                  Desktop
+                </span>
+              )}
+            </div>
+            <div className="flex items-center gap-1.5">
+              <span className="text-[11px] font-mono px-2 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-200/80 dark:border-slate-700">
+                v0.0.5
+              </span>
+              {onToggleTheme && (
+                <button
+                  type="button"
+                  onClick={onToggleTheme}
+                  aria-label={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
+                  title={theme === 'dark' ? 'Light mode' : 'Dark mode'}
+                  className="p-1.5 rounded-lg text-slate-500 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+                >
+                  {theme === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+                </button>
+              )}
+            </div>
           </div>
-          <h1 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-white">
+          <h1 className="text-xl font-bold tracking-tight text-slate-900 dark:text-white">
             {tab === 'login' ? 'Log in to your vault' : 'Sign up for opennote'}
           </h1>
           <p className="text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
-            Client-side AES-256-GCM encryption for Markdown notes and concept diagrams across your
-            devices.
+            {isDesktop
+              ? 'Local-first SQLite vault with end-to-end AES-256-GCM sync to your self-hosted Docker server.'
+              : 'Client-side AES-256-GCM encryption for Markdown notes and concept diagrams across your devices.'}
           </p>
         </div>
+
+        {/* Central Docker Sync Server configuration */}
+        {showServerInput ? (
+          <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-950/60 p-3 space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <label
+                htmlFor="auth-server-url"
+                className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200"
+              >
+                <Server className="w-3.5 h-3.5 text-indigo-500" />
+                Central Sync Server
+              </label>
+              {!isDesktop && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setServerUrl('');
+                    setSavedServerUrl('');
+                    setServerHealth(null);
+                    setShowServerInput(false);
+                  }}
+                  className="text-[11px] text-slate-500 hover:text-slate-700 dark:hover:text-slate-300"
+                >
+                  Use this host
+                </button>
+              )}
+            </div>
+            <div className="flex gap-2">
+              <input
+                id="auth-server-url"
+                type="url"
+                value={serverUrl}
+                onChange={(e) => {
+                  setServerUrl(e.target.value);
+                  setServerHealth(null);
+                }}
+                placeholder="http://192.168.1.50:10083 or https://notes.yourdomain.com"
+                className="flex-1 min-w-0 px-2.5 py-1.5 text-xs font-mono rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-indigo-500/40"
+              />
+              <button
+                type="button"
+                onClick={() => void verifyServerConnection()}
+                disabled={checkingServer}
+                className="px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-medium text-slate-700 dark:text-slate-200 inline-flex items-center gap-1 shrink-0"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${checkingServer ? 'animate-spin' : ''}`} />
+                Test
+              </button>
+            </div>
+            {serverHealth && (
+              <div
+                className={`text-[11px] flex items-center gap-1.5 ${
+                  serverHealth.ok
+                    ? 'text-emerald-600 dark:text-emerald-400'
+                    : 'text-rose-600 dark:text-rose-400'
+                }`}
+              >
+                {serverHealth.ok ? (
+                  <>
+                    <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                    <span>
+                      Connected · v{serverHealth.version}
+                      {serverHealth.syncProtocol && serverHealth.syncProtocol >= 2
+                        ? ' · Delta Sync v2'
+                        : ''}
+                      {serverHealth.latencyMs !== undefined ? ` (${serverHealth.latencyMs}ms)` : ''}
+                    </span>
+                  </>
+                ) : (
+                  <span>{serverHealth.error || 'Server unreachable'}</span>
+                )}
+              </div>
+            )}
+          </div>
+        ) : (
+          <div className="flex justify-end -mt-2">
+            <button
+              type="button"
+              onClick={() => setShowServerInput(true)}
+              className="inline-flex items-center gap-1 text-[11px] text-slate-500 hover:text-indigo-600 dark:hover:text-indigo-400"
+            >
+              <Server className="w-3 h-3" />
+              Connect to another server URL
+            </button>
+          </div>
+        )}
 
         {/* Clean 2-tab switch: Login & Sign Up */}
         <div className="flex p-1 rounded-lg bg-slate-100 dark:bg-slate-800">
@@ -716,7 +975,8 @@ export const AuthGate: React.FC<AuthGateProps> = ({
           </button>
         </form>
 
-        {/* Sign up / login with Google (requires password setup on new accounts) */}
+        {/* Sign up / login with Google (Web UI; Desktop uses direct Email + Password sync) */}
+        {!isDesktop && (
         <div className="space-y-3">
           <div className="flex items-center gap-3 text-[11px] text-slate-400">
             <div className="h-px flex-1 bg-slate-200 dark:bg-slate-800" />
@@ -750,6 +1010,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
             <span>{tab === 'register' ? 'Sign up with Google (Gmail)' : 'Login with Google'}</span>
           </button>
         </div>
+        )}
 
         <div className="pt-4 border-t border-slate-200 dark:border-slate-800 space-y-2.5">
           <button
@@ -761,7 +1022,9 @@ export const AuthGate: React.FC<AuthGateProps> = ({
             Continue in Offline-First Local Mode
           </button>
           <p className="text-[11px] text-center text-slate-500 dark:text-slate-400">
-            Offline mode stores notes and concept diagrams directly in browser IndexedDB.
+            {isDesktop
+              ? 'Offline mode stores notes and concept diagrams directly in local SQLite on disk.'
+              : 'Offline mode stores notes and concept diagrams directly in browser IndexedDB.'}
           </p>
           <footer className="pt-1 text-center">
             <span className="text-xs font-medium text-slate-600 dark:text-slate-300">

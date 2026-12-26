@@ -1,15 +1,84 @@
 @import "tailwindcss";
 @custom-variant dark (&:where(.dark, .dark *));
 
+@theme {
+  /* opennote Phase 1.0 Theme Palette (THEME.md)
+   * Default Dark: bg #0B132B | primary #1C2541 | secondary #3A506B | accent #5BC0BE | text #F3F4F4
+   * Light:        bg #F3F4F4 | primary #1C2541 | secondary #3A506B | accent #5BC0BE | text #2C2C2C
+   */
+  --color-slate-50: #F3F4F4;
+  --color-slate-100: #E8ECEE;
+  --color-slate-200: #D3DBDF;
+  --color-slate-300: #B8C5D0;
+  --color-slate-400: #8D9FB3;
+  --color-slate-500: #5B718A;
+  --color-slate-600: #465D78;
+  --color-slate-700: #3A506B;
+  --color-slate-800: #263554;
+  --color-slate-900: #1C2541;
+  --color-slate-950: #0B132B;
+
+  --color-indigo-50: #E6F6F6;
+  --color-indigo-100: #CBECEB;
+  --color-indigo-200: #9CDCD9;
+  --color-indigo-300: #7AD0CE;
+  --color-indigo-400: #5BC0BE;
+  --color-indigo-500: #5BC0BE;
+  --color-indigo-600: #2A8583;
+  --color-indigo-700: #216C6B;
+  --color-indigo-800: #1D525B;
+  --color-indigo-900: #1C2541;
+  --color-indigo-950: #12283C;
+
+  --color-theme-bg: var(--background);
+  --color-theme-text: var(--text);
+  --color-theme-primary: var(--primary);
+  --color-theme-secondary: var(--secondary);
+  --color-theme-accent: var(--accent);
+}
+
 @layer base {
   :root {
+    --text: #2C2C2C;
+    --background: #F3F4F4;
+    --primary: #1C2541;
+    --secondary: #3A506B;
+    --accent: #5BC0BE;
+
     --font-sans: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
     --font-serif: "Source Serif 4", ui-serif, Georgia, serif;
     --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+    color-scheme: light;
+  }
+
+  .dark {
+    --text: #F3F4F4;
+    --background: #0B132B;
+    --primary: #1C2541;
+    --secondary: #3A506B;
+    --accent: #5BC0BE;
+    color-scheme: dark;
   }
 
   body {
     font-family: var(--font-sans);
+    background-color: var(--background);
+    color: var(--text);
+  }
+
+  ::selection {
+    background-color: color-mix(in srgb, var(--accent) 32%, transparent);
+    color: inherit;
+  }
+
+  /* Subtle themed scrollbars */
+  * {
+    scrollbar-color: #B8C5D0 transparent;
+    scrollbar-width: thin;
+  }
+
+  .dark * {
+    scrollbar-color: #3A506B transparent;
   }
 
   code,

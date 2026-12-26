@@ -24,6 +24,7 @@ import type {
   NoteItem,
 } from '../types';
 import { getVaultIconMeta } from '../utils/icons';
+import { buildApiUrl, getPublicServerOrigin } from '../utils/apiClient';
 import {
   FOLDER_COLORS,
   buildFolderTree,
@@ -43,6 +44,7 @@ interface McpModalProps {
   isOpen: boolean;
   onClose: () => void;
   session: AuthSession | null;
+  serverUrl?: string;
   folders: FolderItem[];
   notes: NoteItem[];
   onSetNotesMcpPermission: (
@@ -296,6 +298,7 @@ export const McpModal: React.FC<McpModalProps> = ({
   isOpen,
   onClose,
   session,
+  serverUrl,
   folders,
   notes,
   onSetNotesMcpPermission,
@@ -341,8 +344,7 @@ export const McpModal: React.FC<McpModalProps> = ({
   const [collapsedFolderIds, setCollapsedFolderIds] = useState<Record<string, boolean>>({});
   const [syncingBridge, setSyncingBridge] = useState(false);
 
-  const origin =
-    typeof window !== 'undefined' ? window.location.origin : 'https://notes.yourdomain.com';
+  const origin = getPublicServerOrigin(serverUrl);
 
   const activeNotes = useMemo(() => notes.filter((n) => !n.deleted && !n.archived), [notes]);
   const activeFolders = useMemo(
@@ -377,7 +379,7 @@ export const McpModal: React.FC<McpModalProps> = ({
     }
 
     let cancelled = false;
-    fetch('/api/mcp-tokens', {
+    fetch(buildApiUrl('/api/mcp-tokens', serverUrl), {
       headers: { Authorization: `Bearer ${session.token}` },
     })
       .then((res) => (res.ok ? res.json() : { tokens: [] }))
@@ -558,7 +560,7 @@ export const McpModal: React.FC<McpModalProps> = ({
     setCreatingToken(true);
     setCreateError(null);
     try {
-      const res = await fetch('/api/mcp-tokens', {
+      const res = await fetch(buildApiUrl('/api/mcp-tokens', serverUrl), {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -613,7 +615,7 @@ export const McpModal: React.FC<McpModalProps> = ({
     if (!session) return false;
     setInspectError(null);
     try {
-      const res = await fetch(`/api/mcp-tokens/${token.id}`, {
+      const res = await fetch(buildApiUrl(`/api/mcp-tokens/${token.id}`, serverUrl), {
         method: 'PATCH',
         headers: {
           'Content-Type': 'application/json',
@@ -767,7 +769,7 @@ export const McpModal: React.FC<McpModalProps> = ({
 
   const handleRevokeToken = async (id: string) => {
     if (!session) return;
-    const res = await fetch(`/api/mcp-tokens/${id}`, {
+    const res = await fetch(buildApiUrl(`/api/mcp-tokens/${id}`, serverUrl), {
       method: 'DELETE',
       headers: { Authorization: `Bearer ${session.token}` },
     });
@@ -794,7 +796,7 @@ export const McpModal: React.FC<McpModalProps> = ({
     setTestResult(null);
     try {
       await onSyncMcpBridge();
-      const res = await fetch('/api/mcp', {
+      const res = await fetch(buildApiUrl('/api/mcp', serverUrl), {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',

@@ -16,6 +16,7 @@ import type {
   ShareLinkInfo,
   SharePermission,
 } from '../types';
+import { buildApiUrl, getPublicServerOrigin } from '../utils/apiClient';
 import { FOLDER_COLORS, collectShareSnapshot } from '../utils/vault';
 import { VaultIcon } from './VaultIcons';
 
@@ -23,6 +24,7 @@ interface ShareModalProps {
   isOpen: boolean;
   target: { type: 'note' | 'folder'; id: string } | null;
   session: AuthSession | null;
+  serverUrl?: string;
   folders: FolderItem[];
   notes: NoteItem[];
   existingShare: ShareLinkInfo | null;
@@ -35,6 +37,7 @@ export const ShareModal: React.FC<ShareModalProps> = ({
   isOpen,
   target,
   session,
+  serverUrl,
   folders,
   notes,
   existingShare,
@@ -70,7 +73,7 @@ export const ShareModal: React.FC<ShareModalProps> = ({
       : targetNote?.color
         ? FOLDER_COLORS[targetNote.color]
         : null;
-  const origin = typeof window !== 'undefined' ? window.location.origin : '';
+  const origin = getPublicServerOrigin(serverUrl);
   const shareUrl = existingShare ? `${origin}/?share=${existingShare.token}` : '';
 
   const createOrUpdateShare = async (nextPermission: SharePermission) => {
@@ -78,7 +81,7 @@ export const ShareModal: React.FC<ShareModalProps> = ({
     setBusy(true);
     setError(null);
     try {
-      const res = await fetch('/api/shares', {
+      const res = await fetch(buildApiUrl('/api/shares', serverUrl), {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -111,7 +114,7 @@ export const ShareModal: React.FC<ShareModalProps> = ({
     setBusy(true);
     setError(null);
     try {
-      const res = await fetch(`/api/shares/${existingShare.id}`, {
+      const res = await fetch(buildApiUrl(`/api/shares/${existingShare.id}`, serverUrl), {
         method: 'DELETE',
         headers: { Authorization: `Bearer ${session.token}` },
       });

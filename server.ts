@@ -13,15 +13,24 @@ import {
   signAdminToken,
   signSessionToken,
   verifyPassword,
+  verifySessionToken,
   verifySuperAdminCredentials,
   type AuthenticatedRequest,
 } from './server/auth';
 import { isSmtpConfigured, sendPasswordResetEmail } from './server/email';
 import { createMcpRouterHandlers } from './server/mcp';
 import { VaultStore, type McpNoteSnapshot } from './server/store';
-import type { EncryptedEnvelope, FolderItem, NoteItem, SharePermission } from './src/types';
+import { SyncEventBus } from './server/syncBus';
+import type {
+  EncryptedEnvelope,
+  FolderItem,
+  NoteItem,
+  SharePermission,
+  SyncEventMessage,
+} from './src/types';
 
-const PORT = Number(process.env.PORT || 3000);
+const PORT = Number(process.env.PORT || 10083);
+const APP_VERSION = '0.0.5';
 const isProduction = process.env.NODE_ENV === 'production';
 
 function getAppBaseUrl(req: express.Request): string {
@@ -41,6 +50,16 @@ function isGoogleOAuthConfigured(): boolean {
 async function startServer() {
   const app = express();
   const store = new VaultStore(process.env.DATA_DIR);
+  const syncBus = new SyncEventBus();
+
+  store.setChangeListener((event) => {
+    syncBus.publish(event.userId, {
+      type: event.type,
+      seq: event.seq,
+      sourceClientId: event.sourceClientId,
+      ts: Date.now(),
+    });
+  });
 
   const requireActiveUser: express.RequestHandler = (
     req: AuthenticatedRequest,
@@ -62,10 +81,40 @@ async function startServer() {
   app.use(express.json({ limit: '12mb' }));
 
   app.use((req, res, next) => {
-    const allowedOrigin = process.env.CORS_ORIGIN || process.env.HTTPS_URL || '*';
+    const requestOrigin = typeof req.headers.origin === 'string' ? req.headers.origin : '';
+    const configuredOrigin = (process.env.CORS_ORIGIN || '*').trim();
+    const isTauriOrigin =
+      requestOrigin === 'tauri://localhost' ||
+      requestOrigin === 'http://tauri.localhost' ||
+      requestOrigin === 'https://tauri.localhost' ||
+      /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(requestOrigin);
+
+    let allowedOrigin = configuredOrigin;
+    if (configuredOrigin === '*') {
+      allowedOrigin = requestOrigin || '*';
+    } else if (isTauriOrigin) {
+      allowedOrigin = requestOrigin;
+    } else {
+      const allowedList = configuredOrigin
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean);
+      if (requestOrigin && allowedList.includes(requestOrigin)) {
+        allowedOrigin = requestOrigin;
+      } else if (allowedList.length > 0) {
+        allowedOrigin = allowedList[0];
+      }
+    }
+
     res.setHeader('Access-Control-Allow-Origin', allowedOrigin);
+    if (allowedOrigin !== '*') {
+      res.setHeader('Vary', 'Origin');
+    }
     res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,PATCH,DELETE,OPTIONS');
-    res.setHeader('Access-Control-Allow-Headers', 'Content-Type,Authorization');
+    res.setHeader(
+      'Access-Control-Allow-Headers',
+      'Content-Type,Authorization,X-OpenNote-Client-Id',
+    );
     if (req.method === 'OPTIONS') {
       res.status(204).end();
       return;
@@ -76,6 +125,9 @@ async function startServer() {
   app.get('/api/health', (_req, res) => {
     res.json({
       status: 'ok',
+      version: APP_VERSION,
+      phase: 1,
+      syncProtocol: 2,
       appUrl: process.env.HTTPS_URL || process.env.APP_URL || `http://localhost:${PORT}`,
       timestamp: Date.now(),
     });
@@ -363,7 +415,7 @@ async function startServer() {
     res.json(store.getAdminReport(activeDays));
   });
 
-  // Encrypted multi-device parallel sync
+  // Encrypted multi-device parallel sync (v1 legacy full sync — kept for backwards compatibility)
   app.post('/api/sync', requireActiveUser, (req: AuthenticatedRequest, res) => {
     const userId = req.userId!;
     const notes = Array.isArray(req.body?.notes) ? (req.body.notes as EncryptedEnvelope[]) : [];
@@ -377,6 +429,98 @@ async function startServer() {
       folders: merged.folders,
       mcpInbox,
       syncedAt: Date.now(),
+    });
+  });
+
+  // Encrypted multi-device incremental delta sync (v2 — cursor + conflict detection + ack inbox)
+  app.post('/api/sync/v2', requireActiveUser, (req: AuthenticatedRequest, res) => {
+    const userId = req.userId!;
+    const clientId =
+      typeof req.body?.clientId === 'string' && req.body.clientId.trim()
+        ? req.body.clientId.trim().slice(0, 64)
+        : typeof req.headers['x-opennote-client-id'] === 'string'
+          ? req.headers['x-opennote-client-id'].trim().slice(0, 64)
+          : undefined;
+    const cursor = typeof req.body?.cursor === 'number' ? req.body.cursor : 0;
+    const notes = Array.isArray(req.body?.notes) ? (req.body.notes as EncryptedEnvelope[]) : [];
+    const folders = Array.isArray(req.body?.folders)
+      ? (req.body.folders as EncryptedEnvelope[])
+      : [];
+    const ackInboxIds = Array.isArray(req.body?.ackInboxIds)
+      ? (req.body.ackInboxIds as string[])
+      : undefined;
+
+    const result = store.syncVaultV2(userId, {
+      clientId,
+      cursor,
+      notes,
+      folders,
+      ackInboxIds,
+    });
+    res.json(result);
+  });
+
+  app.post('/api/sync/v2/ack', requireActiveUser, (req: AuthenticatedRequest, res) => {
+    const inboxIds = Array.isArray(req.body?.inboxIds) ? (req.body.inboxIds as string[]) : [];
+    const deleted = store.ackMcpInbox(req.userId!, inboxIds);
+    res.json({ ok: true, acknowledged: deleted });
+  });
+
+  // Real-time Server-Sent Events wakeup stream for instant cross-device sync
+  app.get('/api/sync/events', (req, res) => {
+    const header = req.headers.authorization;
+    const rawToken =
+      header && header.startsWith('Bearer ')
+        ? header.slice('Bearer '.length).trim()
+        : typeof req.query.token === 'string'
+          ? req.query.token.trim()
+          : '';
+    if (!rawToken) {
+      res.status(401).json({ error: 'Authentication required' });
+      return;
+    }
+    const claims = verifySessionToken(rawToken);
+    if (!claims) {
+      res.status(401).json({ error: 'Invalid or expired session token' });
+      return;
+    }
+    const user = store.findUserById(claims.sub);
+    if (!user) {
+      res.status(401).json({ error: 'Account session is no longer valid' });
+      return;
+    }
+
+    res.status(200);
+    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
+    res.flushHeaders?.();
+
+    const writeEvent = (event: SyncEventMessage) => {
+      if (res.writableEnded) return;
+      res.write(`event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`);
+    };
+
+    writeEvent({
+      type: 'connected',
+      seq: store.getLatestSyncSeq(user.id),
+      ts: Date.now(),
+    });
+
+    const unsubscribe = syncBus.subscribe(user.id, writeEvent);
+    const heartbeat = setInterval(() => {
+      if (!res.writableEnded) {
+        res.write(`: ping ${Date.now()}\n\n`);
+      }
+    }, 25_000);
+
+    req.on('close', () => {
+      clearInterval(heartbeat);
+      unsubscribe();
+      if (!res.writableEnded) {
+        res.end();
+      }
     });
   });
 
@@ -657,8 +801,20 @@ async function startServer() {
     res.status(500).json({ error: 'Unexpected server error' });
   });
 
+  if (
+    isProduction &&
+    (!process.env.JWT_SECRET ||
+      process.env.JWT_SECRET === 'opennote-dev-secret-change-in-docker-env' ||
+      process.env.JWT_SECRET === 'replace-with-a-64-char-random-secret' ||
+      process.env.JWT_SECRET === 'change-this-to-a-long-random-secret-key')
+  ) {
+    console.warn(
+      '[opennote] WARNING: JWT_SECRET is using a default placeholder. Generate a strong secret in .env (openssl rand -hex 32).',
+    );
+  }
+
   app.listen(PORT, '0.0.0.0', () => {
-    console.log(`opennote server listening on http://0.0.0.0:${PORT}`);
+    console.log(`opennote server v${APP_VERSION} listening on http://0.0.0.0:${PORT}`);
   });
 }
 

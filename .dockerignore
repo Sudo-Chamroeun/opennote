@@ -7,3 +7,5 @@ dist
 data
 *.log
 .playwright-cli
+src-tauri
+docs

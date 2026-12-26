@@ -16,6 +16,8 @@ import {
   Users,
 } from 'lucide-react';
 import type { ThemeMode } from '../types';
+import { buildApiUrl } from '../utils/apiClient';
+import { OpenNoteLogo } from './OpenNoteLogo';
 
 interface AdminUserRow {
   id: string;
@@ -86,7 +88,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ theme, onToggleT
       setLoadingReport(true);
       setReportError(null);
       try {
-        const res = await fetch(`/api/admin/stats?days=${windowDays}`, {
+        const res = await fetch(buildApiUrl(`/api/admin/stats?days=${windowDays}`), {
           headers: { Authorization: `Bearer ${token}` },
         });
         if (res.status === 401 || res.status === 403) {
@@ -120,7 +122,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ theme, onToggleT
     setAuthError(null);
     setLoggingIn(true);
     try {
-      const res = await fetch('/api/admin/login', {
+      const res = await fetch(buildApiUrl('/api/admin/login'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ username, password }),
@@ -165,9 +167,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ theme, onToggleT
       <div className="min-h-screen flex items-center justify-center bg-slate-50 dark:bg-slate-950 px-4 py-12">
         <div className="w-full max-w-md rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 sm:p-8 space-y-6">
           <div className="flex items-center justify-between">
-            <div className="inline-flex items-center gap-2 text-indigo-600 dark:text-indigo-400">
-              <Shield className="w-5 h-5" />
-              <span className="text-sm font-semibold">opennote-admin</span>
+            <div className="inline-flex items-center gap-2.5">
+              <OpenNoteLogo theme={theme} className="h-5 w-auto" />
+              <span className="inline-flex items-center gap-1 text-xs font-semibold text-indigo-600 dark:text-indigo-400">
+                <Shield className="w-3.5 h-3.5" />
+                admin
+              </span>
             </div>
             <button
               type="button"
@@ -260,8 +265,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ theme, onToggleT
     <div className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100">
       <header className="h-14 px-6 2xl:px-12 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 flex items-center justify-between gap-4">
         <div className="flex items-center gap-3">
-          <Shield className="w-5 h-5 text-indigo-600 dark:text-indigo-400" />
-          <h1 className="text-sm font-bold tracking-tight">opennote Super-Admin Report</h1>
+          <OpenNoteLogo theme={theme} className="h-[18px] w-auto" />
+          <span className="inline-flex items-center gap-1 text-xs font-semibold text-indigo-600 dark:text-indigo-400">
+            <Shield className="w-4 h-4" />
+            Super-Admin
+          </span>
           <span className="hidden sm:inline text-xs text-slate-400">·</span>
           <span className="hidden sm:inline text-xs text-slate-500 dark:text-slate-400">
             Zero-knowledge vault telemetry

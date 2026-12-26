@@ -21,6 +21,7 @@ import type {
   PublicSharePayload,
   ThemeMode,
 } from '../types';
+import { buildApiUrl } from '../utils/apiClient';
 import {
   createDefaultNode,
   createEdge,
@@ -32,6 +33,7 @@ import { printNotes } from '../utils/printNotes';
 import { buildFolderTree, FOLDER_COLORS, type FolderTreeNode } from '../utils/vault';
 import { ConceptCanvas } from './ConceptCanvas';
 import { MarkdownPreview } from './MarkdownPreview';
+import { OpenNoteLogo } from './OpenNoteLogo';
 import {
   SegmentedMarkdownEditor,
   type SegmentedMarkdownEditorHandle,
@@ -62,7 +64,7 @@ export const SharedView: React.FC<SharedViewProps> = ({ token, theme, onToggleTh
 
   const fetchShare = useCallback(async () => {
     try {
-      const res = await fetch(`/api/public/share/${encodeURIComponent(token)}`);
+      const res = await fetch(buildApiUrl(`/api/public/share/${encodeURIComponent(token)}`));
       const data = await res.json();
       if (!res.ok) {
         throw new Error(data.error || 'Shared link not found or revoked');
@@ -114,7 +116,9 @@ export const SharedView: React.FC<SharedViewProps> = ({ token, theme, onToggleTh
       setSaveLabel('Saving...');
       try {
         const res = await fetch(
-          `/api/public/share/${encodeURIComponent(token)}/notes/${encodeURIComponent(noteToSave.id)}`,
+          buildApiUrl(
+            `/api/public/share/${encodeURIComponent(token)}/notes/${encodeURIComponent(noteToSave.id)}`,
+          ),
           {
             method: 'PUT',
             headers: { 'Content-Type': 'application/json' },
@@ -405,9 +409,10 @@ export const SharedView: React.FC<SharedViewProps> = ({ token, theme, onToggleTh
             )}
             <a
               href="/"
-              className="text-sm font-bold tracking-tight text-indigo-600 dark:text-indigo-400 shrink-0"
+              aria-label="opennote home"
+              className="inline-flex items-center shrink-0 hover:opacity-85 transition-opacity"
             >
-              opennote
+              <OpenNoteLogo theme={theme} className="h-[18px] w-auto" />
             </a>
             <span className="text-slate-300 dark:text-slate-700">/</span>
             <span className="text-xs font-medium text-slate-700 dark:text-slate-200 truncate">

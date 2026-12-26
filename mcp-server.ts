@@ -19,7 +19,7 @@
  */
 import readline from 'node:readline';
 
-const baseUrl = (process.env.FOLIO_URL || 'http://localhost:3000').replace(/\/$/, '');
+const baseUrl = (process.env.FOLIO_URL || 'http://localhost:10083').replace(/\/$/, '');
 const token = process.env.FOLIO_MCP_TOKEN || '';
 
 const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });

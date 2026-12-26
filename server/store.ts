@@ -6,11 +6,14 @@ import type {
   EncryptedEnvelope,
   FolderItem,
   McpAccessLevel,
+  McpInboxEnvelope,
   McpTokenScopes,
   NoteItem,
   PublicSharePayload,
   ShareLinkInfo,
   SharePermission,
+  SyncConflict,
+  SyncV2Response,
 } from '../src/types';
 
 export interface StoredUser {
@@ -132,8 +135,16 @@ export interface AdminReport {
   users: AdminUserSummary[];
 }
 
+export interface VaultStoreChangeEvent {
+  userId: string;
+  type: 'vault_changed' | 'mcp_inbox' | 'share_changed';
+  seq: number;
+  sourceClientId?: string;
+}
+
 export class VaultStore {
   private db: DatabaseSync;
+  private onChange?: (event: VaultStoreChangeEvent) => void;
 
   constructor(dataDir?: string, explicitDbPath?: string) {
     if (explicitDbPath === ':memory:') {
@@ -148,6 +159,18 @@ export class VaultStore {
     }
 
     this.initSchema();
+  }
+
+  setChangeListener(listener?: (event: VaultStoreChangeEvent) => void): void {
+    this.onChange = listener;
+  }
+
+  private emitChange(event: VaultStoreChangeEvent): void {
+    try {
+      this.onChange?.(event);
+    } catch {
+      // Never fail a committed write due to a notification listener error
+    }
   }
 
   private initSchema(): void {
@@ -172,6 +195,13 @@ export class VaultStore {
 
       CREATE INDEX IF NOT EXISTS idx_users_google_sub ON users(google_sub);
 
+      CREATE TABLE IF NOT EXISTS user_sync_state (
+        user_id TEXT PRIMARY KEY,
+        latest_seq INTEGER NOT NULL DEFAULT 0,
+        updated_at INTEGER NOT NULL,
+        FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+      );
+
       CREATE TABLE IF NOT EXISTS encrypted_notes (
         user_id TEXT NOT NULL,
         id TEXT NOT NULL,
@@ -180,6 +210,7 @@ export class VaultStore {
         updated_at INTEGER NOT NULL,
         version INTEGER NOT NULL,
         deleted INTEGER NOT NULL DEFAULT 0,
+        sync_seq INTEGER NOT NULL DEFAULT 0,
         PRIMARY KEY (user_id, id),
         FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
       );
@@ -192,6 +223,7 @@ export class VaultStore {
         updated_at INTEGER NOT NULL,
         version INTEGER NOT NULL,
         deleted INTEGER NOT NULL DEFAULT 0,
+        sync_seq INTEGER NOT NULL DEFAULT 0,
         PRIMARY KEY (user_id, id),
         FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
       );
@@ -296,6 +328,8 @@ export class VaultStore {
       'ALTER TABLE mcp_inbox ADD COLUMN folder_path TEXT;',
       'ALTER TABLE mcp_inbox ADD COLUMN allow_diagrams INTEGER NOT NULL DEFAULT 0;',
       'ALTER TABLE mcp_inbox ADD COLUMN updated_at INTEGER;',
+      'ALTER TABLE encrypted_notes ADD COLUMN sync_seq INTEGER NOT NULL DEFAULT 0;',
+      'ALTER TABLE encrypted_folders ADD COLUMN sync_seq INTEGER NOT NULL DEFAULT 0;',
     ];
     for (const sql of safeAlters) {
       try {
@@ -304,6 +338,71 @@ export class VaultStore {
         // Column already exists
       }
     }
+
+    this.db.exec(`
+      CREATE INDEX IF NOT EXISTS idx_encrypted_notes_user_seq
+        ON encrypted_notes(user_id, sync_seq);
+      CREATE INDEX IF NOT EXISTS idx_encrypted_folders_user_seq
+        ON encrypted_folders(user_id, sync_seq);
+    `);
+
+    this.backfillLegacySyncSeqs();
+  }
+
+  private backfillLegacySyncSeqs(): void {
+    const legacyUsers = this.db
+      .prepare(
+        `SELECT DISTINCT user_id FROM (
+           SELECT user_id FROM encrypted_notes WHERE sync_seq = 0
+           UNION
+           SELECT user_id FROM encrypted_folders WHERE sync_seq = 0
+         )`,
+      )
+      .all() as Array<{ user_id: string }>;
+
+    if (legacyUsers.length === 0) return;
+
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      for (const { user_id: userId } of legacyUsers) {
+        const seq = this.bumpUserSyncSeq(userId);
+        this.db
+          .prepare('UPDATE encrypted_notes SET sync_seq = ? WHERE user_id = ? AND sync_seq = 0')
+          .run(seq, userId);
+        this.db
+          .prepare('UPDATE encrypted_folders SET sync_seq = ? WHERE user_id = ? AND sync_seq = 0')
+          .run(seq, userId);
+      }
+      this.db.exec('COMMIT');
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+  }
+
+  private bumpUserSyncSeq(userId: string): number {
+    const now = Date.now();
+    const row = this.db
+      .prepare('SELECT latest_seq FROM user_sync_state WHERE user_id = ?')
+      .get(userId) as { latest_seq: number } | undefined;
+    const nextSeq = (row ? Number(row.latest_seq) : 0) + 1;
+    this.db
+      .prepare(
+        `INSERT INTO user_sync_state (user_id, latest_seq, updated_at)
+         VALUES (?, ?, ?)
+         ON CONFLICT(user_id) DO UPDATE SET
+           latest_seq = excluded.latest_seq,
+           updated_at = excluded.updated_at`,
+      )
+      .run(userId, nextSeq, now);
+    return nextSeq;
+  }
+
+  getLatestSyncSeq(userId: string): number {
+    const row = this.db
+      .prepare('SELECT latest_seq FROM user_sync_state WHERE user_id = ?')
+      .get(userId) as { latest_seq: number } | undefined;
+    return row ? Number(row.latest_seq) : 0;
   }
 
   private mapUserRow(row: Record<string, unknown> | undefined): StoredUser | undefined {
@@ -425,20 +524,24 @@ export class VaultStore {
     incomingNotes: EncryptedEnvelope[],
     incomingFolders: EncryptedEnvelope[],
   ): { notes: EncryptedEnvelope[]; folders: EncryptedEnvelope[] } {
+    let changed = false;
+    let latestSeq = this.getLatestSyncSeq(userId);
+
     this.db.exec('BEGIN IMMEDIATE');
     try {
       const selectNote = this.db.prepare(
         'SELECT version, updated_at FROM encrypted_notes WHERE user_id = ? AND id = ?',
       );
       const upsertNote = this.db.prepare(`
-        INSERT INTO encrypted_notes (user_id, id, iv, ciphertext, updated_at, version, deleted)
-        VALUES (?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO encrypted_notes (user_id, id, iv, ciphertext, updated_at, version, deleted, sync_seq)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(user_id, id) DO UPDATE SET
           iv = excluded.iv,
           ciphertext = excluded.ciphertext,
           updated_at = excluded.updated_at,
           version = excluded.version,
-          deleted = excluded.deleted
+          deleted = excluded.deleted,
+          sync_seq = excluded.sync_seq
       `);
 
       for (const item of incomingNotes) {
@@ -450,6 +553,7 @@ export class VaultStore {
           item.version > prev.version ||
           (item.version === prev.version && item.updatedAt >= prev.updated_at)
         ) {
+          latestSeq = this.bumpUserSyncSeq(userId);
           upsertNote.run(
             userId,
             item.id,
@@ -458,7 +562,9 @@ export class VaultStore {
             item.updatedAt,
             item.version,
             item.deleted ? 1 : 0,
+            latestSeq,
           );
+          changed = true;
         }
       }
 
@@ -466,14 +572,15 @@ export class VaultStore {
         'SELECT version, updated_at FROM encrypted_folders WHERE user_id = ? AND id = ?',
       );
       const upsertFolder = this.db.prepare(`
-        INSERT INTO encrypted_folders (user_id, id, iv, ciphertext, updated_at, version, deleted)
-        VALUES (?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO encrypted_folders (user_id, id, iv, ciphertext, updated_at, version, deleted, sync_seq)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(user_id, id) DO UPDATE SET
           iv = excluded.iv,
           ciphertext = excluded.ciphertext,
           updated_at = excluded.updated_at,
           version = excluded.version,
-          deleted = excluded.deleted
+          deleted = excluded.deleted,
+          sync_seq = excluded.sync_seq
       `);
 
       for (const item of incomingFolders) {
@@ -485,6 +592,7 @@ export class VaultStore {
           item.version > prev.version ||
           (item.version === prev.version && item.updatedAt >= prev.updated_at)
         ) {
+          latestSeq = this.bumpUserSyncSeq(userId);
           upsertFolder.run(
             userId,
             item.id,
@@ -493,7 +601,9 @@ export class VaultStore {
             item.updatedAt,
             item.version,
             item.deleted ? 1 : 0,
+            latestSeq,
           );
+          changed = true;
         }
       }
 
@@ -507,32 +617,366 @@ export class VaultStore {
       throw err;
     }
 
+    if (changed) {
+      this.emitChange({ userId, type: 'vault_changed', seq: latestSeq });
+    }
+
     const notesRows = this.db
-      .prepare('SELECT id, iv, ciphertext, updated_at, version, deleted FROM encrypted_notes WHERE user_id = ?')
+      .prepare('SELECT id, iv, ciphertext, updated_at, version, deleted, sync_seq FROM encrypted_notes WHERE user_id = ?')
       .all(userId) as Array<Record<string, unknown>>;
 
     const foldersRows = this.db
-      .prepare('SELECT id, iv, ciphertext, updated_at, version, deleted FROM encrypted_folders WHERE user_id = ?')
+      .prepare('SELECT id, iv, ciphertext, updated_at, version, deleted, sync_seq FROM encrypted_folders WHERE user_id = ?')
       .all(userId) as Array<Record<string, unknown>>;
 
     return {
-      notes: notesRows.map((r) => ({
-        id: String(r.id),
-        iv: String(r.iv),
-        ciphertext: String(r.ciphertext),
-        updatedAt: Number(r.updated_at),
-        version: Number(r.version),
-        deleted: Boolean(r.deleted),
-      })),
-      folders: foldersRows.map((r) => ({
-        id: String(r.id),
-        iv: String(r.iv),
-        ciphertext: String(r.ciphertext),
-        updatedAt: Number(r.updated_at),
-        version: Number(r.version),
-        deleted: Boolean(r.deleted),
-      })),
+      notes: notesRows.map((r) => this.mapEncryptedRow(r)),
+      folders: foldersRows.map((r) => this.mapEncryptedRow(r)),
     };
+  }
+
+  private mapEncryptedRow(r: Record<string, unknown>): EncryptedEnvelope {
+    return {
+      id: String(r.id),
+      iv: String(r.iv),
+      ciphertext: String(r.ciphertext),
+      updatedAt: Number(r.updated_at),
+      version: Number(r.version),
+      deleted: Boolean(r.deleted),
+      syncSeq: Number(r.sync_seq ?? 0),
+    };
+  }
+
+  /**
+   * Cursor-based delta sync (v0.0.5 Phase 1) with optimistic concurrency conflict
+   * detection and ack-based MCP inbox delivery.
+   */
+  syncVaultV2(
+    userId: string,
+    params: {
+      clientId?: string;
+      cursor: number;
+      notes: EncryptedEnvelope[];
+      folders: EncryptedEnvelope[];
+      ackInboxIds?: string[];
+    },
+  ): SyncV2Response {
+    const safeCursor =
+      typeof params.cursor === 'number' && Number.isFinite(params.cursor) && params.cursor >= 0
+        ? Math.floor(params.cursor)
+        : 0;
+    const conflicts: SyncConflict[] = [];
+    const acceptedNoteIds: string[] = [];
+    const acceptedFolderIds: string[] = [];
+    const appliedNoteVersions: Record<string, number> = {};
+    const appliedFolderVersions: Record<string, number> = {};
+    const acceptedNoteSet = new Set<string>();
+    const acceptedFolderSet = new Set<string>();
+
+    let changed = false;
+    let latestSeq = this.getLatestSyncSeq(userId);
+
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      if (Array.isArray(params.ackInboxIds) && params.ackInboxIds.length > 0) {
+        const delInbox = this.db.prepare('DELETE FROM mcp_inbox WHERE user_id = ? AND id = ?');
+        for (const inboxId of params.ackInboxIds) {
+          if (typeof inboxId === 'string' && inboxId.trim()) {
+            delInbox.run(userId, inboxId.trim());
+          }
+        }
+      }
+
+      const selectNote = this.db.prepare(
+        'SELECT id, iv, ciphertext, updated_at, version, deleted, sync_seq FROM encrypted_notes WHERE user_id = ? AND id = ?',
+      );
+      const upsertNote = this.db.prepare(`
+        INSERT INTO encrypted_notes (user_id, id, iv, ciphertext, updated_at, version, deleted, sync_seq)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(user_id, id) DO UPDATE SET
+          iv = excluded.iv,
+          ciphertext = excluded.ciphertext,
+          updated_at = excluded.updated_at,
+          version = excluded.version,
+          deleted = excluded.deleted,
+          sync_seq = excluded.sync_seq
+      `);
+
+      for (const item of params.notes) {
+        const prevRow = selectNote.get(userId, item.id) as Record<string, unknown> | undefined;
+        if (prevRow) {
+          const prev = this.mapEncryptedRow(prevRow);
+          const hasExplicitBase =
+            typeof item.baseVersion === 'number' && Number.isFinite(item.baseVersion);
+          const identicalPayload =
+            prev.iv === item.iv && prev.ciphertext === item.ciphertext && Boolean(prev.deleted) === Boolean(item.deleted);
+
+          if (identicalPayload) {
+            acceptedNoteIds.push(item.id);
+            appliedNoteVersions[item.id] = prev.version;
+            acceptedNoteSet.add(item.id);
+            continue;
+          }
+
+          if (hasExplicitBase && prev.version > item.baseVersion!) {
+            conflicts.push({
+              type: 'note',
+              id: item.id,
+              serverEnvelope: prev,
+              clientVersion: item.version,
+              baseVersion: item.baseVersion,
+            });
+            continue;
+          }
+
+          if (
+            !hasExplicitBase &&
+            (item.version < prev.version ||
+              (item.version === prev.version && item.updatedAt < prev.updatedAt))
+          ) {
+            conflicts.push({
+              type: 'note',
+              id: item.id,
+              serverEnvelope: prev,
+              clientVersion: item.version,
+            });
+            continue;
+          }
+
+          const nextVersion = Math.max(item.version, prev.version + 1);
+          latestSeq = this.bumpUserSyncSeq(userId);
+          upsertNote.run(
+            userId,
+            item.id,
+            item.iv,
+            item.ciphertext,
+            item.updatedAt,
+            nextVersion,
+            item.deleted ? 1 : 0,
+            latestSeq,
+          );
+          acceptedNoteIds.push(item.id);
+          appliedNoteVersions[item.id] = nextVersion;
+          acceptedNoteSet.add(item.id);
+          changed = true;
+        } else {
+          const nextVersion = Math.max(1, item.version || 1);
+          latestSeq = this.bumpUserSyncSeq(userId);
+          upsertNote.run(
+            userId,
+            item.id,
+            item.iv,
+            item.ciphertext,
+            item.updatedAt,
+            nextVersion,
+            item.deleted ? 1 : 0,
+            latestSeq,
+          );
+          acceptedNoteIds.push(item.id);
+          appliedNoteVersions[item.id] = nextVersion;
+          acceptedNoteSet.add(item.id);
+          changed = true;
+        }
+      }
+
+      const selectFolder = this.db.prepare(
+        'SELECT id, iv, ciphertext, updated_at, version, deleted, sync_seq FROM encrypted_folders WHERE user_id = ? AND id = ?',
+      );
+      const upsertFolder = this.db.prepare(`
+        INSERT INTO encrypted_folders (user_id, id, iv, ciphertext, updated_at, version, deleted, sync_seq)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(user_id, id) DO UPDATE SET
+          iv = excluded.iv,
+          ciphertext = excluded.ciphertext,
+          updated_at = excluded.updated_at,
+          version = excluded.version,
+          deleted = excluded.deleted,
+          sync_seq = excluded.sync_seq
+      `);
+
+      for (const item of params.folders) {
+        const prevRow = selectFolder.get(userId, item.id) as Record<string, unknown> | undefined;
+        if (prevRow) {
+          const prev = this.mapEncryptedRow(prevRow);
+          const hasExplicitBase =
+            typeof item.baseVersion === 'number' && Number.isFinite(item.baseVersion);
+          const identicalPayload =
+            prev.iv === item.iv && prev.ciphertext === item.ciphertext && Boolean(prev.deleted) === Boolean(item.deleted);
+
+          if (identicalPayload) {
+            acceptedFolderIds.push(item.id);
+            appliedFolderVersions[item.id] = prev.version;
+            acceptedFolderSet.add(item.id);
+            continue;
+          }
+
+          if (hasExplicitBase && prev.version > item.baseVersion!) {
+            conflicts.push({
+              type: 'folder',
+              id: item.id,
+              serverEnvelope: prev,
+              clientVersion: item.version,
+              baseVersion: item.baseVersion,
+            });
+            continue;
+          }
+
+          if (
+            !hasExplicitBase &&
+            (item.version < prev.version ||
+              (item.version === prev.version && item.updatedAt < prev.updatedAt))
+          ) {
+            conflicts.push({
+              type: 'folder',
+              id: item.id,
+              serverEnvelope: prev,
+              clientVersion: item.version,
+            });
+            continue;
+          }
+
+          const nextVersion = Math.max(item.version, prev.version + 1);
+          latestSeq = this.bumpUserSyncSeq(userId);
+          upsertFolder.run(
+            userId,
+            item.id,
+            item.iv,
+            item.ciphertext,
+            item.updatedAt,
+            nextVersion,
+            item.deleted ? 1 : 0,
+            latestSeq,
+          );
+          acceptedFolderIds.push(item.id);
+          appliedFolderVersions[item.id] = nextVersion;
+          acceptedFolderSet.add(item.id);
+          changed = true;
+        } else {
+          const nextVersion = Math.max(1, item.version || 1);
+          latestSeq = this.bumpUserSyncSeq(userId);
+          upsertFolder.run(
+            userId,
+            item.id,
+            item.iv,
+            item.ciphertext,
+            item.updatedAt,
+            nextVersion,
+            item.deleted ? 1 : 0,
+            latestSeq,
+          );
+          acceptedFolderIds.push(item.id);
+          appliedFolderVersions[item.id] = nextVersion;
+          acceptedFolderSet.add(item.id);
+          changed = true;
+        }
+      }
+
+      this.db
+        .prepare('UPDATE users SET last_active_at = ? WHERE id = ?')
+        .run(Date.now(), userId);
+
+      latestSeq = this.getLatestSyncSeq(userId);
+      this.db.exec('COMMIT');
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+
+    if (changed) {
+      this.emitChange({
+        userId,
+        type: 'vault_changed',
+        seq: latestSeq,
+        sourceClientId: params.clientId,
+      });
+    }
+
+    const deltaNotesRows = this.db
+      .prepare(
+        `SELECT id, iv, ciphertext, updated_at, version, deleted, sync_seq
+         FROM encrypted_notes
+         WHERE user_id = ? AND sync_seq > ?
+         ORDER BY sync_seq ASC`,
+      )
+      .all(userId, safeCursor) as Array<Record<string, unknown>>;
+
+    const deltaFoldersRows = this.db
+      .prepare(
+        `SELECT id, iv, ciphertext, updated_at, version, deleted, sync_seq
+         FROM encrypted_folders
+         WHERE user_id = ? AND sync_seq > ?
+         ORDER BY sync_seq ASC`,
+      )
+      .all(userId, safeCursor) as Array<Record<string, unknown>>;
+
+    const conflictNoteIds = new Set(
+      conflicts.filter((c) => c.type === 'note').map((c) => c.id),
+    );
+    const conflictFolderIds = new Set(
+      conflicts.filter((c) => c.type === 'folder').map((c) => c.id),
+    );
+
+    const notes = deltaNotesRows
+      .map((r) => this.mapEncryptedRow(r))
+      .filter((env) => !acceptedNoteSet.has(env.id) && !conflictNoteIds.has(env.id));
+    const folders = deltaFoldersRows
+      .map((r) => this.mapEncryptedRow(r))
+      .filter((env) => !acceptedFolderSet.has(env.id) && !conflictFolderIds.has(env.id));
+
+    const mcpInbox = this.peekMcpInbox(userId);
+
+    return {
+      cursor: latestSeq,
+      notes,
+      folders,
+      conflicts,
+      acceptedNoteIds,
+      acceptedFolderIds,
+      appliedNoteVersions,
+      appliedFolderVersions,
+      mcpInbox,
+      syncedAt: Date.now(),
+    };
+  }
+
+  peekMcpInbox(userId: string): McpInboxEnvelope[] {
+    const rows = this.db
+      .prepare('SELECT * FROM mcp_inbox WHERE user_id = ? ORDER BY created_at ASC')
+      .all(userId) as Array<Record<string, unknown>>;
+    return rows.map((r) => ({
+      inboxId: String(r.id),
+      id: String(r.note_id || r.id),
+      action: r.action === 'upsert' ? 'upsert' : 'create',
+      noteId: r.note_id ? String(r.note_id) : String(r.id),
+      folderId: r.folder_id ? String(r.folder_id) : null,
+      folderPath: r.folder_path ? String(r.folder_path) : undefined,
+      title: String(r.title),
+      content: String(r.content),
+      tags: JSON.parse(String(r.tags_json || '[]')) as string[],
+      allowDiagrams: Boolean(r.allow_diagrams),
+      createdAt: Number(r.created_at),
+      updatedAt: Number(r.updated_at || r.created_at),
+    }));
+  }
+
+  ackMcpInbox(userId: string, inboxIds: string[]): number {
+    if (!Array.isArray(inboxIds) || inboxIds.length === 0) return 0;
+    let deleted = 0;
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const stmt = this.db.prepare('DELETE FROM mcp_inbox WHERE user_id = ? AND id = ?');
+      for (const id of inboxIds) {
+        if (typeof id === 'string' && id.trim()) {
+          const res = stmt.run(userId, id.trim());
+          deleted += Number(res.changes);
+        }
+      }
+      this.db.exec('COMMIT');
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+    return deleted;
   }
 
   private mapMcpTokenRow(row: Record<string, unknown>): StoredMcpToken {
@@ -878,6 +1322,11 @@ export class VaultStore {
           userId,
           existing.id,
         );
+      this.emitChange({
+        userId,
+        type: 'mcp_inbox',
+        seq: this.getLatestSyncSeq(userId),
+      });
       return {
         id: targetNoteId,
         action: preservedAction,
@@ -913,6 +1362,12 @@ export class VaultStore {
         now,
         now,
       );
+
+    this.emitChange({
+      userId,
+      type: 'mcp_inbox',
+      seq: this.getLatestSyncSeq(userId),
+    });
 
     return {
       id: targetNoteId,
@@ -1240,6 +1695,13 @@ export class VaultStore {
         String(row.id),
       );
 
+    const ownerUserId = String(row.owner_user_id);
+    this.emitChange({
+      userId: ownerUserId,
+      type: 'share_changed',
+      seq: this.getLatestSyncSeq(ownerUserId),
+    });
+
     return {
       status: 'ok',
       note: savedNote,
@@ -1290,6 +1752,13 @@ export class VaultStore {
         now,
         String(row.id),
       );
+
+    const ownerUserId = String(row.owner_user_id);
+    this.emitChange({
+      userId: ownerUserId,
+      type: 'share_changed',
+      seq: this.getLatestSyncSeq(ownerUserId),
+    });
 
     return {
       status: 'ok',
